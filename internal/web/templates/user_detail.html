@@ -1,0 +1,41 @@
+{{define "user_detail.html"}}{{template "base" .}}{{end}}
+{{define "content"}}
+<h2>User: {{.User.Name}}</h2>
+<p>Created: {{timeAgo .User.CreatedAt}}</p>
+
+<h3>SSH Keys</h3>
+
+<form method="POST" action="/users/{{.User.Name}}/keys" style="margin-bottom: 2rem;">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <label for="key_name">Key Name</label>
+  <input type="text" id="key_name" name="key_name" placeholder="e.g. work laptop" required>
+  <label for="public_key">Public Key</label>
+  <textarea id="public_key" name="public_key" rows="3" placeholder="ssh-ed25519 AAAA... user@host" required></textarea>
+  <button type="submit">Add Key</button>
+</form>
+
+<table>
+  <thead>
+    <tr>
+      <th>Name</th>
+      <th>Fingerprint</th>
+      <th>Added</th>
+      <th>Actions</th>
+    </tr>
+  </thead>
+  <tbody>
+    {{range .User.SSHKeys}}
+    <tr>
+      <td>{{.Name}}</td>
+      <td class="mono">{{.Fingerprint}}</td>
+      <td>{{timeAgo .AddedAt}}</td>
+      <td>
+        <button class="outline secondary" hx-delete="/users/{{$.User.Name}}/keys/{{.Fingerprint}}" hx-confirm="Remove this key?" hx-target="closest tr" hx-swap="outerHTML">Remove</button>
+      </td>
+    </tr>
+    {{else}}
+    <tr><td colspan="4">No SSH keys added yet.</td></tr>
+    {{end}}
+  </tbody>
+</table>
+{{end}}

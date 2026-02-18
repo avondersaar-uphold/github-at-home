@@ -1,0 +1,287 @@
+syntax = "proto3";
+
+package runner;
+
+option go_package = "github.com/nektos/github-at-home/api/gen";
+
+import "google/protobuf/timestamp.proto";
+
+// RunnerService handles agent <-> service communication
+service RunnerService {
+  // Register registers a new runner agent with the service
+  rpc Register(RegisterRequest) returns (RegisterResponse);
+
+  // Heartbeat is a bidirectional stream: agent sends status, service sends job assignments
+  rpc Heartbeat(stream HeartbeatRequest) returns (stream HeartbeatResponse);
+
+  // ReportJobResult reports the completion status of a job
+  rpc ReportJobResult(ReportJobResultRequest) returns (ReportJobResultResponse);
+
+  // StreamLogs streams job log entries from agent to service
+  rpc StreamLogs(stream LogEntry) returns (StreamLogsResponse);
+
+  // GetWorkspace returns a repo archive for agents that can't git clone
+  rpc GetWorkspace(GetWorkspaceRequest) returns (stream WorkspaceChunk);
+
+  // GetJobAssignment returns the full job assignment for a specific job ID (ephemeral agents)
+  rpc GetJobAssignment(GetJobAssignmentRequest) returns (JobAssignment);
+}
+
+// ControlService handles CLI/UI <-> service communication
+service ControlService {
+  rpc ListRunners(ListRunnersRequest) returns (ListRunnersResponse);
+  rpc ListJobs(ListJobsRequest) returns (ListJobsResponse);
+  rpc GetJobLogs(GetJobLogsRequest) returns (stream LogEntry);
+  rpc CancelJob(CancelJobRequest) returns (CancelJobResponse);
+  rpc TriggerWorkflow(TriggerWorkflowRequest) returns (TriggerWorkflowResponse);
+  rpc ApproveJob(ApproveJobRequest) returns (ApproveJobResponse);
+  rpc RejectJob(RejectJobRequest) returns (RejectJobResponse);
+  rpc CreateRepo(CreateRepoRequest) returns (CreateRepoResponse);
+  rpc ListRepos(ListReposRequest) returns (ListReposResponse);
+}
+
+// --- Runner Service Messages ---
+
+message RegisterRequest {
+  string runner_id = 1;
+  repeated string labels = 2;
+  int32 max_concurrent = 3;
+  string hostname = 4;
+  string os = 5;
+  string arch = 6;
+}
+
+message RegisterResponse {
+  bool accepted = 1;
+  string message = 2;
+  string token = 3; // auth token for subsequent requests
+}
+
+message HeartbeatRequest {
+  string runner_id = 1;
+  RunnerStatus status = 2;
+  repeated string active_jobs = 3; // job IDs currently running
+}
+
+message HeartbeatResponse {
+  oneof action {
+    JobAssignment job_assignment = 1;
+    CancelJobCommand cancel_job = 2;
+  }
+}
+
+message JobAssignment {
+  string job_id = 1;
+  string workflow_name = 2;
+  string job_name = 3;
+  bytes workflow_yaml = 4;    // raw workflow file content
+  bytes event_json = 5;       // GitHub-compatible event JSON
+  string event_name = 6;
+  string target_job_id = 7;   // which job in the workflow to run
+  map<string, string> secrets = 8;
+  map<string, string> vars = 9;
+  map<string, string> env = 10;
+  map<string, string> platforms = 11;
+  string repo_path = 12;      // original repo path / repo name
+  string git_ref = 13;
+  string git_sha = 14;
+  string clone_url = 15;      // URL for git clone
+  map<string, MatrixValues> matrix = 16;
+  string default_branch = 17;
+}
+
+message MatrixValues {
+  repeated string values = 1;
+}
+
+message GetJobAssignmentRequest {
+  string job_id = 1;
+}
+
+message CancelJobCommand {
+  string job_id = 1;
+}
+
+enum RunnerStatus {
+  RUNNER_STATUS_IDLE = 0;
+  RUNNER_STATUS_BUSY = 1;
+  RUNNER_STATUS_DRAINING = 2;
+}
+
+enum JobStatus {
+  JOB_STATUS_QUEUED = 0;
+  JOB_STATUS_ASSIGNED = 1;
+  JOB_STATUS_RUNNING = 2;
+  JOB_STATUS_SUCCESS = 3;
+  JOB_STATUS_FAILURE = 4;
+  JOB_STATUS_CANCELLED = 5;
+  JOB_STATUS_ERROR = 6;
+  JOB_STATUS_PENDING_APPROVAL = 7;
+}
+
+message ReportJobResultRequest {
+  string runner_id = 1;
+  string job_id = 2;
+  JobStatus status = 3;
+  map<string, string> outputs = 4;
+  string error_message = 5;
+  google.protobuf.Timestamp completed_at = 6;
+}
+
+message ReportJobResultResponse {
+  bool acknowledged = 1;
+}
+
+message LogEntry {
+  string job_id = 1;
+  string step_id = 2;
+  int64 line_number = 3;
+  google.protobuf.Timestamp timestamp = 4;
+  string message = 5;
+  LogLevel level = 6;
+}
+
+enum LogLevel {
+  LOG_LEVEL_DEBUG = 0;
+  LOG_LEVEL_INFO = 1;
+  LOG_LEVEL_WARN = 2;
+  LOG_LEVEL_ERROR = 3;
+}
+
+message StreamLogsResponse {
+  int64 lines_received = 1;
+}
+
+message GetWorkspaceRequest {
+  string job_id = 1;
+  string repo_path = 2;
+  string git_ref = 3;
+}
+
+message WorkspaceChunk {
+  bytes data = 1;
+}
+
+// --- Control Service Messages ---
+
+message ListRunnersRequest {}
+
+message ListRunnersResponse {
+  repeated RunnerInfo runners = 1;
+}
+
+message RunnerInfo {
+  string runner_id = 1;
+  repeated string labels = 2;
+  RunnerStatus status = 3;
+  int32 max_concurrent = 4;
+  int32 active_jobs = 5;
+  string hostname = 6;
+  string os = 7;
+  string arch = 8;
+  google.protobuf.Timestamp last_heartbeat = 9;
+  google.protobuf.Timestamp registered_at = 10;
+}
+
+message ListJobsRequest {
+  JobStatus status_filter = 1;
+  string workflow_filter = 2;
+  int32 limit = 3;
+}
+
+message ListJobsResponse {
+  repeated JobInfo jobs = 1;
+}
+
+message JobInfo {
+  string job_id = 1;
+  string workflow_name = 2;
+  string job_name = 3;
+  JobStatus status = 4;
+  string runner_id = 5;
+  string repo_path = 6;
+  string git_ref = 7;
+  string git_sha = 8;
+  string event_name = 9;
+  google.protobuf.Timestamp created_at = 10;
+  google.protobuf.Timestamp started_at = 11;
+  google.protobuf.Timestamp completed_at = 12;
+  string error_message = 13;
+  string run_id = 14;
+}
+
+message GetJobLogsRequest {
+  string job_id = 1;
+  bool follow = 2;
+}
+
+message CancelJobRequest {
+  string job_id = 1;
+}
+
+message CancelJobResponse {
+  bool cancelled = 1;
+  string message = 2;
+}
+
+message TriggerWorkflowRequest {
+  string repo_path = 1;
+  string workflow_file = 2;   // e.g., "ci.yml"
+  string event_name = 3;      // e.g., "push", "workflow_dispatch"
+  string git_ref = 4;
+  map<string, string> inputs = 5;
+}
+
+message TriggerWorkflowResponse {
+  repeated string job_ids = 1;
+  string message = 2;
+}
+
+// --- Approval Messages ---
+
+message ApproveJobRequest {
+  string job_id = 1;
+}
+
+message ApproveJobResponse {
+  bool approved = 1;
+  string message = 2;
+}
+
+message RejectJobRequest {
+  string job_id = 1;
+  string reason = 2;
+}
+
+message RejectJobResponse {
+  bool rejected = 1;
+  string message = 2;
+}
+
+// --- Repo Messages ---
+
+message CreateRepoRequest {
+  string name = 1;
+  string default_branch = 2;
+}
+
+message CreateRepoResponse {
+  string name = 1;
+  string clone_url_http = 2;
+  string clone_url_ssh = 3;
+  string message = 4;
+}
+
+message ListReposRequest {}
+
+message ListReposResponse {
+  repeated RepoInfo repos = 1;
+}
+
+message RepoInfo {
+  string name = 1;
+  string default_branch = 2;
+  string trigger_mode = 3;    // "auto" or "manual"
+  int32 workflow_count = 4;
+  google.protobuf.Timestamp created_at = 5;
+}

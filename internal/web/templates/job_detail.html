@@ -1,0 +1,36 @@
+{{define "job_detail.html"}}{{template "base" .}}{{end}}
+{{define "content"}}
+<hgroup>
+  <h2>Job: {{.Job.JobName}}</h2>
+  <p>Workflow: {{.Job.WorkflowFile}} | Event: {{.Job.EventName}}</p>
+</hgroup>
+
+<article>
+  <header>
+    <span class="badge badge-{{statusClass (print .Job.Status)}}">{{.Job.Status}}</span>
+    {{if eq (print .Job.Status) "pending_approval"}}
+    <form method="POST" action="/jobs/{{.Job.ID}}/approve" style="display:inline; margin-left:1rem;">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <button type="submit" class="outline">Approve</button>
+    </form>
+    <form method="POST" action="/jobs/{{.Job.ID}}/reject" style="display:inline;">
+      <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+      <button type="submit" class="outline secondary">Reject</button>
+    </form>
+    {{end}}
+  </header>
+  <dl>
+    <dt>Job ID</dt><dd class="mono">{{.Job.ID}}</dd>
+    <dt>Repo</dt><dd>{{.Job.RepoPath}}</dd>
+    <dt>Ref</dt><dd>{{.Job.GitRef}}</dd>
+    <dt>SHA</dt><dd class="mono">{{.Job.GitSHA}}</dd>
+    <dt>Run</dt><dd><a href="/runs/{{.Job.RunID}}">{{shortSHA .Job.RunID}}</a></dd>
+    <dt>Created</dt><dd>{{timeAgo .Job.CreatedAt}}</dd>
+    {{if .Job.ErrorMessage}}<dt>Error</dt><dd>{{.Job.ErrorMessage}}</dd>{{end}}
+  </dl>
+</article>
+
+<h3>Logs</h3>
+<div class="log-area" hx-ext="sse" sse-connect="/jobs/{{.Job.ID}}/logs/sse" sse-swap="message" hx-swap="beforeend">
+</div>
+{{end}}

@@ -1,0 +1,77 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: github-at-home
+  namespace: github-at-home
+  labels:
+    app: github-at-home
+spec:
+  replicas: 1
+  serviceName: github-at-home
+  selector:
+    matchLabels:
+      app: github-at-home
+      component: service
+  template:
+    metadata:
+      labels:
+        app: github-at-home
+        component: service
+    spec:
+      serviceAccountName: github-at-home
+      containers:
+        - name: service
+          image: github-at-home:latest
+          args: ["--config", "/etc/github-at-home/config.yml"]
+          ports:
+            - containerPort: 50051
+              name: grpc
+            - containerPort: 3000
+              name: git-http
+            - containerPort: 2222
+              name: git-ssh
+            - containerPort: 8080
+              name: web-ui
+          volumeMounts:
+            - name: repos
+              mountPath: /data/repos
+            - name: db
+              mountPath: /data/db
+            - name: config
+              mountPath: /etc/github-at-home
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          livenessProbe:
+            tcpSocket:
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            tcpSocket:
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+      volumes:
+        - name: config
+          configMap:
+            name: github-at-home-config
+  volumeClaimTemplates:
+    - metadata:
+        name: repos
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi
+    - metadata:
+        name: db
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

@@ -1,0 +1,48 @@
+services:
+  service:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.service
+    ports:
+      - "50051:50051"  # gRPC
+      - "3000:3000"    # Git HTTP
+      - "2222:2222"    # Git SSH
+      - "8080:8080"    # Web UI
+    volumes:
+      - repos:/data/repos
+      - db:/data/db
+      - ./deploy/local-config.yml:/etc/github-at-home/config.yml:ro
+    environment:
+      - GAH_SEED=${GAH_SEED:-}
+    restart: unless-stopped
+
+  # Run an agent for a specific job:
+  #   docker compose run --rm agent --job-id=<JOB_ID>
+  agent:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.agent
+    environment:
+      - GAH_SERVER_ADDR=service:50051
+      - GAH_MODE=ephemeral
+      - DOCKER_HOST=tcp://dind:2375
+    depends_on:
+      - service
+      - dind
+    profiles:
+      - agent  # only started manually
+
+  dind:
+    image: docker:dind
+    privileged: true
+    environment:
+      - DOCKER_TLS_CERTDIR=  # disable TLS for simplicity
+    volumes:
+      - dind-storage:/var/lib/docker
+    profiles:
+      - agent  # only started with the agent
+
+volumes:
+  repos:
+  db:
+  dind-storage:

@@ -1,0 +1,30 @@
+{{define "runners.html"}}{{template "base" .}}{{end}}
+{{define "content"}}
+<h2>Runners</h2>
+<table>
+  <thead>
+    <tr>
+      <th>ID</th>
+      <th>Hostname</th>
+      <th>Labels</th>
+      <th>Active Jobs</th>
+      <th>Status</th>
+      <th>Last Heartbeat</th>
+    </tr>
+  </thead>
+  <tbody>
+    {{range .Runners}}
+    <tr>
+      <td class="mono">{{.ID}}</td>
+      <td>{{.Hostname}}</td>
+      <td>{{range .Labels}}<code>{{.}}</code> {{end}}</td>
+      <td>{{len .ActiveJobs}} / {{.MaxConcurrent}}</td>
+      <td>{{if .Online}}<span class="status-success">online</span>{{else}}<span class="status-failure">offline</span>{{end}}</td>
+      <td>{{timeAgo .LastHeartbeat}}</td>
+    </tr>
+    {{else}}
+    <tr><td colspan="6">No runners registered.</td></tr>
+    {{end}}
+  </tbody>
+</table>
+{{end}}

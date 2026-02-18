@@ -1,0 +1,6 @@
+*.db
+github-at-home.yml
+!api/proto/*.proto
+.idea
+bin/
+.serena/

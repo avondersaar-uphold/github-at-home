@@ -1,0 +1,32 @@
+{{define "dashboard.html"}}{{template "base" .}}{{end}}
+{{define "content"}}
+<h2>Recent Runs</h2>
+<div hx-get="/" hx-trigger="every 5s" hx-select="table" hx-swap="outerHTML">
+<table>
+  <thead>
+    <tr>
+      <th>Run</th>
+      <th>Repo</th>
+      <th>Branch</th>
+      <th>SHA</th>
+      <th>Status</th>
+      <th>Created</th>
+    </tr>
+  </thead>
+  <tbody>
+    {{range .Runs}}
+    <tr>
+      <td><a href="/runs/{{.ID}}">{{shortSHA .ID}}</a></td>
+      <td>{{.RepoName}}</td>
+      <td>{{.Branch}}</td>
+      <td class="mono">{{shortSHA .SHA}}</td>
+      <td><span class="badge badge-{{statusClass .Status}}">{{.Status}}</span></td>
+      <td>{{timeAgo .CreatedAt}}</td>
+    </tr>
+    {{else}}
+    <tr><td colspan="6">No runs yet.</td></tr>
+    {{end}}
+  </tbody>
+</table>
+</div>
+{{end}}

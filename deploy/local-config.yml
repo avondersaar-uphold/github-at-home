@@ -1,0 +1,15 @@
+server:
+  grpc_addr: ":50051"
+  git_http_addr: ":3000"
+  git_ssh_addr: ":2222"
+  web_ui_addr: ":8080"
+  repos_dir: /data/repos
+
+k8s:
+  namespace: ""
+  agent_image: github-at-home-agent:latest
+  service_addr: service:50051
+  ttl_after_finished: 300
+
+storage:
+  db_path: /data/db/github-at-home.db

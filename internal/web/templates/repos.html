@@ -1,0 +1,26 @@
+{{define "repos.html"}}{{template "base" .}}{{end}}
+{{define "content"}}
+<h2>Repositories</h2>
+<table>
+  <thead>
+    <tr>
+      <th>Name</th>
+      <th>Default Branch</th>
+      <th>Trigger</th>
+      <th>Created</th>
+    </tr>
+  </thead>
+  <tbody>
+    {{range .Repos}}
+    <tr>
+      <td>{{.Name}}</td>
+      <td>{{.DefaultBranch}}</td>
+      <td>{{if .TriggerAuto}}auto{{else}}manual{{end}}</td>
+      <td>{{timeAgo .CreatedAt}}</td>
+    </tr>
+    {{else}}
+    <tr><td colspan="4">No repositories yet. Push to the git server to create one.</td></tr>
+    {{end}}
+  </tbody>
+</table>
+{{end}}

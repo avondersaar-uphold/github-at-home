@@ -1,0 +1,89 @@
+{{define "base"}}<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} - github-at-home</title>
+  <script>
+  (function() {
+    var s = localStorage.getItem('theme');
+    var t = s || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    document.documentElement.setAttribute('data-theme', t);
+  })();
+  </script>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css">
+  <script src="https://unpkg.com/htmx.org@1.9.10"></script>
+  <script src="https://unpkg.com/htmx.org@1.9.10/dist/ext/sse.js"></script>
+  <meta name="csrf-token" content="{{.CSRFToken}}">
+  <script>
+    document.addEventListener('htmx:configRequest', function(evt) {
+      var token = document.querySelector('meta[name="csrf-token"]').content;
+      evt.detail.headers['X-CSRF-Token'] = token;
+    });
+  </script>
+  <style>
+    :root { --pico-font-size: 15px; }
+    nav { margin-bottom: 1rem; }
+    .status-success { color: #22863a; }
+    .status-failure { color: #cb2431; }
+    .status-running { color: #0366d6; }
+    .status-pending { color: #6a737d; }
+    .status-approval { color: #e36209; }
+    .status-cancelled { color: #959da5; }
+    .badge { padding: 2px 8px; border-radius: 12px; font-size: 0.8em; font-weight: 600; }
+    .badge-success { background: #dcffe4; color: #22863a; }
+    .badge-failure { background: #ffdce0; color: #cb2431; }
+    .badge-running { background: #dbedff; color: #0366d6; }
+    .badge-pending { background: #f1f1f1; color: #6a737d; }
+    .badge-approval { background: #fff5e6; color: #e36209; }
+    .log-area { background: #1e1e1e; color: #d4d4d4; padding: 1rem; border-radius: 4px; font-family: monospace; font-size: 13px; max-height: 600px; overflow-y: auto; }
+    .log-line { white-space: pre-wrap; word-break: break-all; }
+    .log-ts { color: #6a9955; margin-right: 0.5rem; }
+    table { font-size: 0.9em; }
+    .mono { font-family: monospace; }
+    [data-theme="dark"] .status-success { color: #3fb950; }
+    [data-theme="dark"] .status-failure { color: #f85149; }
+    [data-theme="dark"] .status-running { color: #58a6ff; }
+    [data-theme="dark"] .status-pending { color: #8b949e; }
+    [data-theme="dark"] .status-approval { color: #d29922; }
+    [data-theme="dark"] .status-cancelled { color: #8b949e; }
+    [data-theme="dark"] .badge-success { background: #1b3a2a; color: #3fb950; }
+    [data-theme="dark"] .badge-failure { background: #3d1519; color: #f85149; }
+    [data-theme="dark"] .badge-running { background: #152238; color: #58a6ff; }
+    [data-theme="dark"] .badge-pending { background: #21262d; color: #8b949e; }
+    [data-theme="dark"] .badge-approval { background: #2d2000; color: #d29922; }
+  </style>
+</head>
+<body>
+  <nav class="container">
+    <ul>
+      <li><strong><a href="/">github-at-home</a></strong></li>
+    </ul>
+    <ul>
+      <li><a href="/">Dashboard</a></li>
+      <li><a href="/repos">Repos</a></li>
+      <li><a href="/runners">Runners</a></li>
+      <li><a href="/users">Users</a></li>
+      <li><button id="theme-toggle" class="outline contrast" style="padding:4px 10px;margin:0;"></button></li>
+    </ul>
+  </nav>
+  <main class="container">
+    {{template "content" .}}
+  </main>
+  <script>
+  (function() {
+    var btn = document.getElementById('theme-toggle');
+    function setIcon() {
+      btn.textContent = document.documentElement.getAttribute('data-theme') === 'dark' ? '\u2600\uFE0F' : '\uD83C\uDF19';
+    }
+    setIcon();
+    btn.addEventListener('click', function() {
+      var next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      localStorage.setItem('theme', next);
+      setIcon();
+    });
+  })();
+  </script>
+</body>
+</html>{{end}}

@@ -1,0 +1,39 @@
+{{define "run_detail.html"}}{{template "base" .}}{{end}}
+{{define "content"}}
+<hgroup>
+  <h2>Run {{shortSHA .Run.ID}}</h2>
+  <p>{{.Run.RepoName}} / {{.Run.Branch}} @ <code>{{shortSHA .Run.SHA}}</code></p>
+</hgroup>
+
+<article>
+  <header>
+    <span class="badge badge-{{statusClass .Run.Status}}">{{.Run.Status}}</span>
+    Created: {{timeAgo .Run.CreatedAt}}
+    {{if not .Run.CompletedAt.IsZero}} | Completed: {{timeAgo .Run.CompletedAt}}{{end}}
+  </header>
+
+  <h3>Jobs</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>Job</th>
+        <th>Workflow</th>
+        <th>Status</th>
+        <th>Stage</th>
+        <th>Created</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Jobs}}
+      <tr>
+        <td><a href="/jobs/{{.ID}}">{{.JobName}}</a></td>
+        <td>{{.WorkflowFile}}</td>
+        <td><span class="badge badge-{{statusClass (print .Status)}}">{{.Status}}</span></td>
+        <td>{{.StageIndex}}</td>
+        <td>{{timeAgo .CreatedAt}}</td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+</article>
+{{end}}
