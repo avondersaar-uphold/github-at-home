@@ -13,3 +13,8 @@ k8s:
 
 storage:
   db_path: /data/db/github-at-home.db
+
+bus:
+  # Tier-0 dev uses the in-memory bus. Production sets `url` to the NATS
+  # cluster (e.g. nats://nats:4222) and leaves `localdev` false.
+  localdev: true

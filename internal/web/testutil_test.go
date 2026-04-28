@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nektos/github-at-home/internal/bus"
 	"github.com/nektos/github-at-home/internal/store"
 )
 
@@ -22,9 +23,10 @@ func newTestServer(t *testing.T) (*Server, func()) {
 	if err != nil {
 		t.Fatalf("create test store: %v", err)
 	}
-	broker := NewLogBroker()
+	b := bus.NewMem()
+	broker := NewLogBroker(b)
 	srv := NewServer(st, nil, broker)
-	cleanup := func() { st.Close() }
+	cleanup := func() { _ = b.Close(); st.Close() }
 	return srv, cleanup
 }
 

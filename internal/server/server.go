@@ -2,12 +2,13 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
-	"sync"
 	"time"
 
 	pb "github.com/nektos/github-at-home/api/gen"
+	"github.com/nektos/github-at-home/internal/bus"
 	"github.com/nektos/github-at-home/internal/store"
 	log "github.com/sirupsen/logrus"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -20,22 +21,24 @@ type SchedulerInterface interface {
 }
 
 // Server implements both RunnerService and ControlService gRPC interfaces.
+//
+// Live log fanout to local SSE handlers and to gRPC GetJobLogs(follow=true)
+// callers flows through the message bus rather than an in-process map. This
+// is what lets a producer on replica A reach a subscriber on replica B
+// (Phase 3 depends on it).
 type Server struct {
 	pb.UnimplementedRunnerServiceServer
 	pb.UnimplementedControlServiceServer
 
 	store     store.Backend
+	bus       bus.Bus
 	scheduler SchedulerInterface
-
-	// logSubscribers tracks active log stream subscribers per job
-	logMu          sync.RWMutex
-	logSubscribers map[string][]chan *pb.LogEntry
 }
 
-func New(st store.Backend) *Server {
+func New(st store.Backend, b bus.Bus) *Server {
 	return &Server{
-		store:          st,
-		logSubscribers: make(map[string][]chan *pb.LogEntry),
+		store: st,
+		bus:   b,
 	}
 }
 
@@ -113,6 +116,7 @@ func (s *Server) ReportJobResult(_ context.Context, req *pb.ReportJobResultReque
 }
 
 func (s *Server) StreamLogs(stream pb.RunnerService_StreamLogsServer) error {
+	ctx := stream.Context()
 	var count int64
 	for {
 		entry, err := stream.Recv()
@@ -124,28 +128,28 @@ func (s *Server) StreamLogs(stream pb.RunnerService_StreamLogsServer) error {
 		}
 		count++
 
-		// Persist log entry
-		if s.store != nil {
-			_ = s.store.AppendLog(&store.LogEntry{
-				JobID:      entry.JobId,
-				StepID:     entry.StepId,
-				LineNumber: entry.LineNumber,
-				Timestamp:  entry.Timestamp.AsTime(),
-				Message:    entry.Message,
-				Level:      entry.Level.String(),
-			})
+		storeEntry := &store.LogEntry{
+			JobID:      entry.JobId,
+			StepID:     entry.StepId,
+			LineNumber: entry.LineNumber,
+			Timestamp:  entry.Timestamp.AsTime(),
+			Message:    entry.Message,
+			Level:      entry.Level.String(),
 		}
 
-		// Forward to subscribers
-		s.logMu.RLock()
-		subs := s.logSubscribers[entry.JobId]
-		for _, ch := range subs {
-			select {
-			case ch <- entry:
-			default:
+		if s.store != nil {
+			_ = s.store.AppendLog(storeEntry)
+		}
+
+		// Fan out via the bus. Replicas on other pods subscribed to
+		// logs.<job_id> will receive this entry.
+		if s.bus != nil {
+			if data, err := json.Marshal(storeEntry); err == nil {
+				if err := s.bus.Publish(ctx, bus.LogSubject(entry.JobId), data); err != nil {
+					log.WithError(err).WithField("job_id", entry.JobId).Warn("publish log to bus")
+				}
 			}
 		}
-		s.logMu.RUnlock()
 	}
 }
 
@@ -256,31 +260,38 @@ func (s *Server) GetJobLogs(req *pb.GetJobLogsRequest, stream pb.ControlService_
 		return nil
 	}
 
-	// Subscribe for live logs
-	ch := make(chan *pb.LogEntry, 100)
-	s.logMu.Lock()
-	s.logSubscribers[req.JobId] = append(s.logSubscribers[req.JobId], ch)
-	s.logMu.Unlock()
+	// Subscribe for live logs via the bus. The bus delivers the same JSON
+	// payload that StreamLogs published; we decode and convert back to proto
+	// on the way out.
+	if s.bus == nil {
+		<-stream.Context().Done()
+		return stream.Context().Err()
+	}
 
-	defer func() {
-		s.logMu.Lock()
-		subs := s.logSubscribers[req.JobId]
-		for i, c := range subs {
-			if c == ch {
-				s.logSubscribers[req.JobId] = append(subs[:i], subs[i+1:]...)
-				break
-			}
-		}
-		s.logMu.Unlock()
-	}()
+	sub, err := s.bus.Subscribe(bus.LogSubject(req.JobId))
+	if err != nil {
+		return fmt.Errorf("subscribe logs: %w", err)
+	}
+	defer sub.Unsubscribe()
 
 	for {
 		select {
-		case entry, ok := <-ch:
+		case msg, ok := <-sub.C():
 			if !ok {
 				return nil
 			}
-			if err := stream.Send(entry); err != nil {
+			var e store.LogEntry
+			if err := json.Unmarshal(msg.Data, &e); err != nil {
+				log.WithError(err).Warn("decode log entry from bus")
+				continue
+			}
+			if err := stream.Send(&pb.LogEntry{
+				JobId:      e.JobID,
+				StepId:     e.StepID,
+				LineNumber: e.LineNumber,
+				Timestamp:  timestamppb.New(e.Timestamp),
+				Message:    e.Message,
+			}); err != nil {
 				return err
 			}
 		case <-stream.Context().Done():

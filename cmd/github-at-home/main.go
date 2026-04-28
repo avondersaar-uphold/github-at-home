@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	pb "github.com/nektos/github-at-home/api/gen"
+	"github.com/nektos/github-at-home/internal/bus"
 	"github.com/nektos/github-at-home/internal/config"
 	"github.com/nektos/github-at-home/internal/gitserver"
 	"github.com/nektos/github-at-home/internal/hooks"
@@ -59,6 +60,18 @@ func main() {
 	}
 	defer st.Close()
 
+	// Open bus. URL selects NATS; LocalDev=true falls back to in-memory.
+	// Production deploys without a URL fail fast — the same posture as the
+	// store, since cross-replica log fanout depends on the bus.
+	msgBus, err := bus.Open(bus.Config{
+		URL:      cfg.Bus.URL,
+		LocalDev: cfg.Bus.LocalDev,
+	})
+	if err != nil {
+		log.WithError(err).Fatal("failed to open bus")
+	}
+	defer msgBus.Close()
+
 	// Seed test data if requested (via --seed flag or GAH_SEED=1 env var)
 	if *seed || os.Getenv("GAH_SEED") == "1" {
 		seedTestData(st)
@@ -68,7 +81,7 @@ func main() {
 	var dispatcher scheduler.Dispatcher
 	var k8sClient *k8s.Client
 
-	srv := server.New(st)
+	srv := server.New(st, msgBus)
 
 	k8sClient, err = k8s.NewClient(k8s.K8sConfig{
 		Namespace:          cfg.K8s.Namespace,
@@ -88,11 +101,12 @@ func main() {
 	startGRPCServer(cfg, st, srv)
 
 	// Create scheduler
-	sched := scheduler.New(dispatcher, st)
+	sched := scheduler.New(dispatcher, st, msgBus)
 	srv.SetScheduler(sched)
 
-	// Create log broker for web UI SSE
-	logBroker := web.NewLogBroker()
+	// Create log broker for web UI SSE. Backed by the bus so a producer on
+	// any replica reaches a subscriber on any other.
+	logBroker := web.NewLogBroker(msgBus)
 
 	// Create git HTTP server
 	gitSrv := gitserver.NewServer(cfg.Server.ReposDir, st, func(repoName string, pushes []gitserver.PushInfo) {

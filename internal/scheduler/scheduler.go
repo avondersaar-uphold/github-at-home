@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/nektos/github-at-home/internal/bus"
 	"github.com/nektos/github-at-home/internal/store"
 	"github.com/nektos/github-at-home/internal/workflow"
 	log "github.com/sirupsen/logrus"
@@ -17,17 +18,24 @@ type Dispatcher interface {
 }
 
 // Scheduler orchestrates the pipeline: plan -> queue -> dispatch.
+//
+// The bus is the producer side of the workflow event stream. Errors emitting
+// events are logged but never block dispatch; the durable JetStream stream
+// retains them for late consumers, but a transient bus failure cannot stop
+// CI from running.
 type Scheduler struct {
 	queue      *Queue
 	dispatcher Dispatcher
 	store      store.Backend
+	bus        bus.Bus
 }
 
-func New(dispatcher Dispatcher, st store.Backend) *Scheduler {
+func New(dispatcher Dispatcher, st store.Backend, b bus.Bus) *Scheduler {
 	return &Scheduler{
 		queue:      NewQueue(),
 		dispatcher: dispatcher,
 		store:      st,
+		bus:        b,
 	}
 }
 
@@ -138,6 +146,17 @@ func (s *Scheduler) enqueuePlan(result *workflow.PlanResult, repoPath, eventName
 				s.queue.Enqueue(job)
 			}
 
+			if err := bus.PublishWorkflowEvent(context.Background(), s.bus, bus.WorkflowEvent{
+				Kind:         bus.WorkflowKindQueued,
+				RunID:        job.RunID,
+				JobID:        job.ID,
+				WorkflowName: job.WorkflowName,
+				JobName:      job.JobName,
+				Status:       string(job.Status),
+			}); err != nil {
+				log.WithError(err).Warn("publish workflow queued event")
+			}
+
 			log.WithFields(log.Fields{
 				"job_id":   job.ID,
 				"job_name": job.JobName,
@@ -164,6 +183,19 @@ func (s *Scheduler) enqueuePlan(result *workflow.PlanResult, repoPath, eventName
 		}
 	}
 
+	// Announce the push on the durable bus stream. Late subscribers (audit,
+	// webhooks, metrics) attach without changing this code.
+	if err := bus.PublishPushEvent(context.Background(), s.bus, bus.PushEvent{
+		RunID:     runID,
+		Repo:      repoPath,
+		EventName: eventName,
+		Ref:       cfg.GitRef,
+		SHA:       cfg.GitSHA,
+		JobIDs:    jobIDs,
+	}); err != nil {
+		log.WithError(err).Warn("publish push event")
+	}
+
 	// Dispatch all stage-0 jobs immediately
 	s.dispatchStage(0)
 
@@ -184,6 +216,21 @@ func (s *Scheduler) dispatchStage(stageIndex int) {
 		if s.store != nil {
 			_ = s.store.SaveJob(job)
 		}
+		s.publishStarted(job)
+	}
+}
+
+// publishStarted emits an events.workflow.started message. Best-effort.
+func (s *Scheduler) publishStarted(job *store.Job) {
+	if err := bus.PublishWorkflowEvent(context.Background(), s.bus, bus.WorkflowEvent{
+		Kind:         bus.WorkflowKindStarted,
+		RunID:        job.RunID,
+		JobID:        job.ID,
+		WorkflowName: job.WorkflowName,
+		JobName:      job.JobName,
+		Status:       string(job.Status),
+	}); err != nil {
+		log.WithError(err).Warn("publish workflow started event")
 	}
 }
 
@@ -195,6 +242,21 @@ func (s *Scheduler) OnJobComplete(jobID string, success bool) {
 	job, err := s.store.GetJob(jobID)
 	if err != nil {
 		return
+	}
+
+	finishedStatus := string(store.JobStatusSuccess)
+	if !success {
+		finishedStatus = string(store.JobStatusFailure)
+	}
+	if err := bus.PublishWorkflowEvent(context.Background(), s.bus, bus.WorkflowEvent{
+		Kind:         bus.WorkflowKindFinished,
+		RunID:        job.RunID,
+		JobID:        job.ID,
+		WorkflowName: job.WorkflowName,
+		JobName:      job.JobName,
+		Status:       finishedStatus,
+	}); err != nil {
+		log.WithError(err).Warn("publish workflow finished event")
 	}
 
 	if success {
@@ -334,6 +396,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 				if s.store != nil {
 					_ = s.store.SaveJob(j)
 				}
+				s.publishStarted(j)
 			}
 		}
 	}

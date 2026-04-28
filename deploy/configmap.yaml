@@ -18,3 +18,5 @@ data:
       ttl_after_finished: 300
     storage:
       db_path: /data/db/github-at-home.db
+    bus:
+      url: nats://nats.github-at-home.svc.cluster.local:4222

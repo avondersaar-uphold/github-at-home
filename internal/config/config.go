@@ -12,6 +12,7 @@ type Config struct {
 	Agent   AgentConfig   `yaml:"agent"`
 	K8s     K8sConfig     `yaml:"k8s"`
 	Storage StorageConfig `yaml:"storage"`
+	Bus     BusConfig     `yaml:"bus"`
 }
 
 type ServerConfig struct {
@@ -51,6 +52,18 @@ type StorageConfig struct {
 	LocalDevPath string `yaml:"localdev_path"`
 }
 
+type BusConfig struct {
+	// URL is the NATS server URL (e.g. nats://nats:4222 or a comma-separated
+	// list of servers). When set, the service uses the NATS+JetStream bus.
+	// Override at runtime with GAH_NATS_URL.
+	URL string `yaml:"url"`
+
+	// LocalDev allows the in-memory bus to be used when URL is empty. Required
+	// for Tier-0 dev; production builds without URL fail fast. Override at
+	// runtime with GAH_BUS_LOCALDEV=1.
+	LocalDev bool `yaml:"localdev"`
+}
+
 func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -88,6 +101,12 @@ func Load(path string) (*Config, error) {
 	}
 	if v := os.Getenv("GAH_LOCALDEV_DB"); v != "" {
 		cfg.Storage.LocalDevPath = v
+	}
+	if v := os.Getenv("GAH_NATS_URL"); v != "" {
+		cfg.Bus.URL = v
+	}
+	if os.Getenv("GAH_BUS_LOCALDEV") == "1" {
+		cfg.Bus.LocalDev = true
 	}
 
 	return cfg, nil

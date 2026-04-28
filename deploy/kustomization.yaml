@@ -9,6 +9,7 @@ resources:
   - configmap.yaml
   - statefulset.yaml
   - service.yaml
+  - nats.yaml
 
 images:
   - name: github-at-home
