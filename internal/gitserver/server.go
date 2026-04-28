@@ -21,14 +21,14 @@ type PushHandler func(repoName string, pushes []PushInfo)
 // Server serves git repos over HTTP using git-http-backend.
 type Server struct {
 	reposDir     string
-	store        *store.Store
+	store        store.Backend
 	pushHandler  PushHandler
 	internalPort int
 	httpServer   *http.Server
 }
 
 // NewServer creates a new git HTTP server.
-func NewServer(reposDir string, st *store.Store, handler PushHandler) *Server {
+func NewServer(reposDir string, st store.Backend, handler PushHandler) *Server {
 	return &Server{
 		reposDir:     reposDir,
 		store:        st,

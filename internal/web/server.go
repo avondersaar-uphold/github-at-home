@@ -19,7 +19,7 @@ var templateFS embed.FS
 
 // Server serves the web UI.
 type Server struct {
-	store      *store.Store
+	store      store.Backend
 	scheduler  *scheduler.Scheduler
 	broker     *LogBroker
 	base       *template.Template
@@ -28,7 +28,7 @@ type Server struct {
 }
 
 // NewServer creates a new web UI server.
-func NewServer(st *store.Store, sched *scheduler.Scheduler, broker *LogBroker) *Server {
+func NewServer(st store.Backend, sched *scheduler.Scheduler, broker *LogBroker) *Server {
 	funcMap := template.FuncMap{
 		"timeAgo": timeAgo,
 		"shortSHA": func(s string) string {

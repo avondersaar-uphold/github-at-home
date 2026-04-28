@@ -1,3 +1,5 @@
+//go:build localdev
+
 package web
 
 import (

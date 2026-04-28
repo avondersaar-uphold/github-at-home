@@ -20,10 +20,10 @@ type Dispatcher interface {
 type Scheduler struct {
 	queue      *Queue
 	dispatcher Dispatcher
-	store      *store.Store
+	store      store.Backend
 }
 
-func New(dispatcher Dispatcher, st *store.Store) *Scheduler {
+func New(dispatcher Dispatcher, st store.Backend) *Scheduler {
 	return &Scheduler{
 		queue:      NewQueue(),
 		dispatcher: dispatcher,

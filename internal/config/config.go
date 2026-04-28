@@ -41,7 +41,14 @@ type K8sConfig struct {
 }
 
 type StorageConfig struct {
-	DBPath string `yaml:"db_path"` // bbolt database path
+	// DSN is the Postgres / Aurora connection string. When set, the service
+	// runs against Aurora. Override at runtime with GAH_DB_DSN.
+	DSN string `yaml:"dsn"`
+
+	// LocalDevPath is the bbolt file used in Tier 0 / offline development.
+	// Only honored when the binary is built with -tags localdev; production
+	// builds reject it. Override at runtime with GAH_LOCALDEV_DB.
+	LocalDevPath string `yaml:"localdev_path"`
 }
 
 func Load(path string) (*Config, error) {
@@ -68,12 +75,19 @@ func Load(path string) (*Config, error) {
 			TTLAfterFinished: 300,
 		},
 		Storage: StorageConfig{
-			DBPath: "github-at-home.db",
+			LocalDevPath: "github-at-home.db",
 		},
 	}
 
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return nil, fmt.Errorf("parse config: %w", err)
+	}
+
+	if v := os.Getenv("GAH_DB_DSN"); v != "" {
+		cfg.Storage.DSN = v
+	}
+	if v := os.Getenv("GAH_LOCALDEV_DB"); v != "" {
+		cfg.Storage.LocalDevPath = v
 	}
 
 	return cfg, nil

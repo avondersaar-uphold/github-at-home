@@ -18,13 +18,13 @@ import (
 // SSHServer handles git operations over SSH.
 type SSHServer struct {
 	reposDir    string
-	store       *store.Store
+	store       store.Backend
 	pushHandler PushHandler
 	server      *glssh.Server
 }
 
 // NewSSHServer creates a new SSH git server.
-func NewSSHServer(reposDir string, st *store.Store, handler PushHandler) *SSHServer {
+func NewSSHServer(reposDir string, st store.Backend, handler PushHandler) *SSHServer {
 	return &SSHServer{
 		reposDir:    reposDir,
 		store:       st,

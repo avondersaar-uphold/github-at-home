@@ -1,5 +1,8 @@
+//go:build localdev
+
 // seed-job inserts a test job into the bbolt database so you can test the
-// agent and web UI locally without needing a real git push.
+// agent and web UI locally without needing a real git push. Tier 0 only;
+// production builds (without -tags localdev) omit this binary.
 package main
 
 import (

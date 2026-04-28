@@ -1,3 +1,9 @@
+//go:build localdev
+
+// bbolt-backed Store. Tier 0 / offline use only. Built only with the
+// `localdev` tag; production binaries omit this file entirely so the bbolt
+// dependency cannot ship by accident.
+
 package store
 
 import (

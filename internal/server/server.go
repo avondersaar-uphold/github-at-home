@@ -24,7 +24,7 @@ type Server struct {
 	pb.UnimplementedRunnerServiceServer
 	pb.UnimplementedControlServiceServer
 
-	store     *store.Store
+	store     store.Backend
 	scheduler SchedulerInterface
 
 	// logSubscribers tracks active log stream subscribers per job
@@ -32,7 +32,7 @@ type Server struct {
 	logSubscribers map[string][]chan *pb.LogEntry
 }
 
-func New(st *store.Store) *Server {
+func New(st store.Backend) *Server {
 	return &Server{
 		store:          st,
 		logSubscribers: make(map[string][]chan *pb.LogEntry),

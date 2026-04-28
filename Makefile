@@ -1,10 +1,15 @@
-.PHONY: all build build-service build-agent test vet lint proto clean docker docker-service docker-agent deploy up up-seed down run-agent seed-job \
-        dev-up dev-down dev-reset dev-logs dev-seed run \
+.PHONY: all build build-service build-agent test test-release vet lint proto clean docker docker-service docker-agent deploy up up-seed down run-agent seed-job \
+        dev-up dev-down dev-reset dev-logs dev-seed run migrate \
         integ-up integ-down integ-test
 
 BINARY_SERVICE = github-at-home
 BINARY_AGENT   = github-at-home-agent
 OUT_DIR        = bin
+
+# TAGS allows opt-in build tags (e.g. `make build TAGS=localdev` enables the
+# bbolt fallback). Empty by default — production builds Aurora-only.
+TAGS ?=
+GOTAGS = $(if $(TAGS),-tags $(TAGS),)
 
 all: vet build
 
@@ -13,28 +18,47 @@ all: vet build
 build: build-service build-agent
 
 build-service:
-	go build -o $(OUT_DIR)/$(BINARY_SERVICE) ./cmd/github-at-home/
+	go build $(GOTAGS) -o $(OUT_DIR)/$(BINARY_SERVICE) ./cmd/github-at-home/
 
 build-agent:
-	go build -o $(OUT_DIR)/$(BINARY_AGENT) ./cmd/github-at-home-agent/
+	go build $(GOTAGS) -o $(OUT_DIR)/$(BINARY_AGENT) ./cmd/github-at-home-agent/
 
 ## Test & Lint
+##
+## `make test` runs with -tags localdev so unit tests can use the bbolt
+## fallback (Tier 0). `make test-release` covers the Aurora-only build path.
 
 test:
+	go test -tags localdev ./...
+
+test-release:
 	go test ./...
 
 test-v:
-	go test -v ./...
+	go test -tags localdev -v ./...
 
 test-race:
-	go test -race ./...
+	go test -tags localdev -race ./...
 
 vet:
 	go vet ./...
+	go vet -tags localdev ./...
 
 lint: vet
 	@which golangci-lint > /dev/null 2>&1 || { echo "golangci-lint not installed"; exit 1; }
 	golangci-lint run ./...
+
+## Migrations
+##
+## Migrations are embedded into the binary and run automatically on startup;
+## this target is for ad-hoc development against a local Postgres only.
+## Requires GAH_DB_DSN to be set.
+
+migrate:
+	@test -n "$$GAH_DB_DSN" || { echo "GAH_DB_DSN not set; source deploy/dev/env.dev"; exit 1; }
+	@command -v migrate >/dev/null 2>&1 || { \
+	    echo "migrate CLI not installed; install: go install github.com/golang-migrate/migrate/v4/cmd/migrate@latest"; exit 1; }
+	migrate -path internal/store/migrations -database "$$GAH_DB_DSN" up
 
 ## Protobuf
 

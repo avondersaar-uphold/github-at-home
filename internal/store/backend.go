@@ -52,6 +52,3 @@ type Backend interface {
 	ListUsers() ([]*User, error)
 	DeleteUser(name string) error
 }
-
-// Compile-time assertion that the bbolt *Store satisfies Backend.
-var _ Backend = (*Store)(nil)

@@ -16,11 +16,11 @@ import (
 // Dispatcher creates K8s Jobs for workflow jobs.
 type Dispatcher struct {
 	client *Client
-	store  *store.Store
+	store  store.Backend
 }
 
 // NewDispatcher creates a new K8s job dispatcher.
-func NewDispatcher(client *Client, st *store.Store) *Dispatcher {
+func NewDispatcher(client *Client, st store.Backend) *Dispatcher {
 	return &Dispatcher{
 		client: client,
 		store:  st,

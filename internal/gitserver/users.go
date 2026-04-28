@@ -12,7 +12,7 @@ import (
 )
 
 // AddSSHKey adds an SSH public key to a user, computing its fingerprint.
-func AddSSHKey(st *store.Store, username, keyName, pubKeyStr string) error {
+func AddSSHKey(st store.Backend, username, keyName, pubKeyStr string) error {
 	pubKeyStr = strings.TrimSpace(pubKeyStr)
 	if pubKeyStr == "" {
 		return fmt.Errorf("empty public key")
@@ -49,7 +49,7 @@ func AddSSHKey(st *store.Store, username, keyName, pubKeyStr string) error {
 }
 
 // RemoveSSHKey removes an SSH key by fingerprint.
-func RemoveSSHKey(st *store.Store, username, fingerprint string) error {
+func RemoveSSHKey(st store.Backend, username, fingerprint string) error {
 	user, err := st.GetUser(username)
 	if err != nil {
 		return fmt.Errorf("user not found: %w", err)
@@ -74,7 +74,7 @@ func RemoveSSHKey(st *store.Store, username, fingerprint string) error {
 }
 
 // LookupSSHKey finds which user owns a given SSH public key.
-func LookupSSHKey(st *store.Store, sessionKey ssh.PublicKey) (string, bool) {
+func LookupSSHKey(st store.Backend, sessionKey ssh.PublicKey) (string, bool) {
 	users, err := st.ListUsers()
 	if err != nil {
 		return "", false

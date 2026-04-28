@@ -1,3 +1,5 @@
+//go:build localdev
+
 package web
 
 import (
@@ -16,7 +18,7 @@ import (
 func newTestServer(t *testing.T) (*Server, func()) {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "test.db")
-	st, err := store.New(dbPath)
+	st, err := store.Open(store.Config{LocalDevPath: dbPath})
 	if err != nil {
 		t.Fatalf("create test store: %v", err)
 	}

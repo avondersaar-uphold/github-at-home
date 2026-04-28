@@ -47,8 +47,13 @@ func main() {
 		log.WithError(err).Fatal("failed to create repos directory")
 	}
 
-	// Open store
-	st, err := store.New(cfg.Storage.DBPath)
+	// Open store. DSN selects Aurora; otherwise the binary must be built with
+	// -tags localdev to fall back to bbolt at LocalDevPath. Production builds
+	// without a DSN fail fast.
+	st, err := store.Open(store.Config{
+		DSN:          cfg.Storage.DSN,
+		LocalDevPath: cfg.Storage.LocalDevPath,
+	})
 	if err != nil {
 		log.WithError(err).Fatal("failed to open store")
 	}
@@ -166,7 +171,7 @@ func (d *logDispatcher) Dispatch(job *store.Job) (string, error) {
 }
 
 // startGRPCServer starts the gRPC server in a goroutine.
-func startGRPCServer(cfg *config.Config, st *store.Store, srv *server.Server) {
+func startGRPCServer(cfg *config.Config, st store.Backend, srv *server.Server) {
 	go func() {
 		lis, err := net.Listen("tcp", cfg.Server.GRPCAddr)
 		if err != nil {
@@ -185,7 +190,7 @@ func startGRPCServer(cfg *config.Config, st *store.Store, srv *server.Server) {
 }
 
 // handlePushes processes push events from the git server.
-func handlePushes(sched *scheduler.Scheduler, st *store.Store, cfg *config.Config, repoName string, pushes []gitserver.PushInfo) {
+func handlePushes(sched *scheduler.Scheduler, st store.Backend, cfg *config.Config, repoName string, pushes []gitserver.PushInfo) {
 	for _, push := range pushes {
 		if push.NewSHA == "0000000000000000000000000000000000000000" {
 			continue // deleted ref
@@ -251,7 +256,7 @@ func handlePushes(sched *scheduler.Scheduler, st *store.Store, cfg *config.Confi
 }
 
 // runPostSuccessHooksIfReady checks if a run is fully complete and runs hooks.
-func runPostSuccessHooksIfReady(ctx context.Context, st *store.Store, sched *scheduler.Scheduler, cfg *config.Config, jobID string) {
+func runPostSuccessHooksIfReady(ctx context.Context, st store.Backend, sched *scheduler.Scheduler, cfg *config.Config, jobID string) {
 	job, err := st.GetJob(jobID)
 	if err != nil || job.RunID == "" {
 		return
@@ -319,7 +324,7 @@ var _ = workflow.ParseWorkflow
 
 // seedTestData inserts sample jobs, a runner, and a repo so the web UI has
 // content to display during local development.
-func seedTestData(st *store.Store) {
+func seedTestData(st store.Backend) {
 	now := time.Now()
 
 	// Seed a repo
