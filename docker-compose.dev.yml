@@ -1,0 +1,86 @@
+# Tier 1 local dev stack.
+#
+# Usage:
+#   make dev-up      # bring everything up
+#   make run         # then run the service binary on the host
+#   make dev-reset   # wipe state and start fresh
+#
+# Services match production architecture (Aurora -> Postgres, S3 -> MinIO,
+# Okta -> Dex). The github-at-home binary itself runs on the host for fast
+# iteration; nothing in this file builds or runs it.
+
+services:
+
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: gah
+      POSTGRES_PASSWORD: gah
+      POSTGRES_DB: gah
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./deploy/dev/postgres-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gah -d gah"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  nats:
+    image: nats:2-alpine
+    command:
+      - "-js"                       # enable JetStream
+      - "-sd=/data"                 # JetStream storage dir
+      - "-m=8222"                   # monitoring port
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    volumes:
+      - nats-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8222/healthz"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  minio:
+    image: minio/minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+
+  minio-bootstrap:
+    image: minio/mc
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/bootstrap.sh"]
+    volumes:
+      - ./deploy/dev/minio-bootstrap.sh:/bootstrap.sh:ro
+    restart: "no"
+
+  dex:
+    image: dexidp/dex:latest
+    command: ["dex", "serve", "/etc/dex/config.yml"]
+    ports:
+      - "5556:5556"
+    volumes:
+      - ./deploy/dev/dex.yml:/etc/dex/config.yml:ro
+
+volumes:
+  pg-data:
+  nats-data:
+  minio-data:

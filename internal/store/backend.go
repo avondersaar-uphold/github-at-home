@@ -1,0 +1,57 @@
+package store
+
+// Backend is the storage contract every implementation must satisfy.
+//
+// Two implementations exist:
+//
+//   - *Store (bbolt) — the legacy single-process embedded store. Kept behind
+//     the `localdev` build tag once the Aurora swap completes; useful for
+//     offline work and unit tests.
+//   - *AuroraBackend (Postgres) — the deployed implementation. See aurora.go.
+//
+// New code should depend on Backend, not on a concrete type. The bbolt *Store
+// already satisfies this interface (its method set was the source).
+
+type Backend interface {
+	Close() error
+
+	// Jobs
+	SaveJob(*Job) error
+	GetJob(id string) (*Job, error)
+	ListJobs(filter func(*Job) bool) ([]*Job, error)
+	UpdateJobStatus(id string, status JobStatus) error
+
+	// Runners
+	SaveRunner(*RunnerInfo) error
+	GetRunner(id string) (*RunnerInfo, error)
+	ListRunners() ([]*RunnerInfo, error)
+
+	// Logs
+	AppendLog(*LogEntry) error
+	GetJobLogs(jobID string) ([]*LogEntry, error)
+
+	// Repos
+	SaveRepo(*RepoRecord) error
+	GetRepo(name string) (*RepoRecord, error)
+	ListRepos() ([]*RepoRecord, error)
+
+	// K8s Jobs
+	SaveK8sJob(*K8sJobRecord) error
+	GetK8sJobByJobID(jobID string) (*K8sJobRecord, error)
+	UpdateK8sJobPhase(jobID, phase string) error
+
+	// Runs
+	SaveRun(*RunRecord) error
+	GetRun(id string) (*RunRecord, error)
+	ListRuns(filter func(*RunRecord) bool) ([]*RunRecord, error)
+	UpdateRunStatus(id, status string) error
+
+	// Users
+	SaveUser(*User) error
+	GetUser(name string) (*User, error)
+	ListUsers() ([]*User, error)
+	DeleteUser(name string) error
+}
+
+// Compile-time assertion that the bbolt *Store satisfies Backend.
+var _ Backend = (*Store)(nil)

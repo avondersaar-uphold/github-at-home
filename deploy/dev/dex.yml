@@ -1,0 +1,30 @@
+issuer: http://localhost:5556
+
+storage:
+  type: memory
+
+web:
+  http: 0.0.0.0:5556
+
+oauth2:
+  skipApprovalScreen: true
+
+staticClients:
+  - id: github-at-home
+    redirectURIs:
+      - http://localhost:8080/auth/callback
+    name: github-at-home (dev)
+    secret: dev-secret-not-for-prod
+
+enablePasswordDB: true
+staticPasswords:
+  # alice / password
+  - email: alice@example.com
+    hash: $2a$10$2b2cu2a3rcdoc1u7bL6.xeCM4Z31QH8fZvxMkSf4ARGBmcJMzLBfa
+    username: alice
+    userID: alice
+  # bob / password
+  - email: bob@example.com
+    hash: $2a$10$2b2cu2a3rcdoc1u7bL6.xeCM4Z31QH8fZvxMkSf4ARGBmcJMzLBfa
+    username: bob
+    userID: bob

@@ -1,4 +1,6 @@
-.PHONY: all build build-service build-agent test vet lint proto clean docker docker-service docker-agent deploy up up-seed down run-agent seed-job
+.PHONY: all build build-service build-agent test vet lint proto clean docker docker-service docker-agent deploy up up-seed down run-agent seed-job \
+        dev-up dev-down dev-reset dev-logs dev-seed run \
+        integ-up integ-down integ-test
 
 BINARY_SERVICE = github-at-home
 BINARY_AGENT   = github-at-home-agent
@@ -79,10 +81,55 @@ seed-job:
 deploy:
 	kubectl apply -k deploy/
 
+## Tier 1 local dev (compose deps + host binary)
+## See docs/local-dev.md.
+
+DEV_COMPOSE = docker compose -f docker-compose.dev.yml
+
+dev-up:
+	$(DEV_COMPOSE) up -d
+	@echo "postgres :5432  nats :4222  minio :9000 (console :9001)  dex :5556"
+	@echo "next: source deploy/dev/env.dev && make run"
+
+dev-down:
+	$(DEV_COMPOSE) down
+
+dev-reset:
+	$(DEV_COMPOSE) down -v
+	@echo "all dev volumes wiped"
+
+dev-logs:
+	$(DEV_COMPOSE) logs -f
+
+dev-seed:
+	@echo "TODO: implement cmd/seed-dev (creates alice user, hello repo, sample run)"
+
+run:
+	@command -v air >/dev/null 2>&1 || { \
+	    echo "air not installed; install: go install github.com/cosmtrek/air@latest"; \
+	    echo "falling back to plain go run"; \
+	    set -a && . deploy/dev/env.dev && set +a && go run ./cmd/github-at-home; \
+	    exit 0; \
+	}
+	@set -a && . deploy/dev/env.dev && set +a && air -c deploy/dev/.air.toml
+
+## Tier 2 integration (kind cluster)
+
+integ-up:
+	@command -v kind >/dev/null 2>&1 || { echo "kind not installed: https://kind.sigs.k8s.io/"; exit 1; }
+	@echo "TODO: kind create cluster + helm install postgres/nats/minio/dex + deploy service"
+
+integ-down:
+	@command -v kind >/dev/null 2>&1 || exit 0
+	@echo "TODO: kind delete cluster"
+
+integ-test:
+	@echo "TODO: integration suite"
+
 ## Tidy & Clean
 
 tidy:
 	go mod tidy
 
 clean:
-	rm -rf $(OUT_DIR)
+	rm -rf $(OUT_DIR) tmp

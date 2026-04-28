@@ -1,0 +1,15 @@
+# Hot-reload config for `make run` in Tier 1 local dev.
+# https://github.com/cosmtrek/air
+
+root = "."
+tmp_dir = "tmp"
+
+[build]
+  cmd = "go build -o tmp/github-at-home ./cmd/github-at-home"
+  bin = "tmp/github-at-home"
+  include_ext = ["go", "yml", "yaml", "html", "tmpl"]
+  exclude_dir = ["bin", "tmp", "deploy", "docs", "node_modules"]
+  delay = 500
+
+[log]
+  time = true
