@@ -8,6 +8,21 @@ Read `docs/architecture.md` first; this doc assumes those decisions.
 
 ---
 
+## Status
+
+| Phase | Status | Notes |
+|---|---|---|
+| P1 — Store abstraction + Aurora | **code complete** | Aurora is the deployed backend; bbolt behind `-tags localdev`. Production exit-gate items (Aurora Multi-AZ live, PITR + restore drill) are infra and tracked outside this repo. |
+| P2 — NATS bus | **code complete** | `internal/bus` with NATS+JetStream prod impl and in-memory fake. SSE log fanout + workflow lifecycle events flow through the bus. NATS StatefulSet manifest in `deploy/nats.yaml`. JetStream backups + actual cluster bring-up are infra. |
+| P3 — Stateless replicas + leader election | **next** | Foundations (Aurora, NATS) in place. |
+| P4–P9 | not started | |
+
+Update this table at the start of each phase and at exit-gate sign-off. The git log is the source of truth for what shipped; this table tells a fresh checkout where to pick up.
+
+---
+
+---
+
 ## Ordering rationale
 
 HA is non-negotiable (200 devs, no SPOF). PR features are pressure but second.

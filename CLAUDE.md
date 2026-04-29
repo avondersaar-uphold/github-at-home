@@ -5,7 +5,11 @@ Kubernetes-native self-hosted GitHub Actions replacement. Hosts bare git reposit
 ## Tech Stack
 - **Language**: Go 1.25
 - **Module path**: `github.com/nektos/github-at-home`
-- **Key dependencies**: gRPC, protobuf, bbolt, go-git, logrus, gliderlabs/ssh, client-go, HTMX + Pico CSS (CDN)
+- **Persistence**: Aurora PostgreSQL (deployed) via `pgx` + `golang-migrate`. bbolt is kept behind the `localdev` build tag for Tier-0 / offline dev only.
+- **Message bus**: NATS + JetStream (deployed). In-memory fake under `internal/bus` for tests and Tier-0 dev.
+- **Key dependencies**: gRPC, protobuf, pgx, golang-migrate, nats.go, go-git, logrus, gliderlabs/ssh, client-go, HTMX + Pico CSS (CDN). bbolt remains a dependency for the localdev backend.
+
+See `docs/architecture.md` for the HA design (Aurora + NATS + Spokes-style git nodes) and `docs/phases.md` for the migration plan and current phase.
 
 ## Architecture
 
@@ -52,11 +56,23 @@ internal/
     open_pr.go                        # Auto-open PR (stubbed)
     auth.go                           # Auth provider interface (stubbed)
   store/
-    store.go                          # bbolt persistence (7 buckets)
+    backend.go                        # Backend interface (the seam)
+    aurora.go                         # Postgres/Aurora impl (deployed)
+    bbolt.go                          # bbolt impl (build tag `localdev` only)
+    factory.go                        # Open(Config{DSN, LocalDevPath})
+    factory_localdev.go / _release.go # build-tag-gated bbolt selection
+    migrations.go + migrations/       # golang-migrate SQL migrations
     models.go                         # Data models (Job, RunRecord, RepoRecord, User, etc.)
+  bus/
+    bus.go                            # Bus interface (Publish, PublishDurable, Subscribe)
+    subjects.go                       # logs.<jobID>, events.push, events.workflow.<kind>, git.replication.<repoID>
+    nats.go                           # NATS+JetStream impl (deployed)
+    mem.go                            # In-process fake for tests / Tier-0
+    factory.go                        # Open(Config{URL, LocalDev})
+    events.go                         # PushEvent / WorkflowEvent payloads + helpers
   web/
     server.go                         # Web UI HTTP server + handlers
-    sse.go                            # SSE log broker (pub/sub per job)
+    sse.go                            # SSE log broker, bus-backed (logs.<jobID>)
     templates/                        # Go html/template files (embedded)
   agent/
     agent.go                          # gRPC client, heartbeat loop
@@ -125,7 +141,7 @@ on_success:
 ```
 
 ## Kubernetes Deployment
-Manifests in `deploy/`: namespace, RBAC, ConfigMap, StatefulSet (1 replica, 2 PVCs), Service (ClusterIP). Dockerfiles for both service and agent.
+Manifests in `deploy/`: namespace, RBAC, ConfigMap, StatefulSet (1 replica, 2 PVCs), Service (ClusterIP), NATS StatefulSet (3 replicas, JetStream PVC). Dockerfiles for both service and agent. Aurora is provisioned out-of-band; the service connects via DSN from config.
 
 ## Run State Machine
 A Run groups all jobs from one push: `pending` -> `running` -> `hooks_running` -> `complete` | `failed` | `hooks_failed`
