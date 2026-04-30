@@ -44,25 +44,27 @@ internal/
     executor.go                       # Step execution engine (run/uses steps)
     actions.go                        # Action resolution + caching
   scheduler/
-    queue.go                          # Job queue with stage ordering
-    scheduler.go                      # Plan -> queue -> dispatch, approval, run tracking
+    scheduler.go                      # Plan -> persist -> dispatch via store.ClaimQueuedJob; approval, run tracking. Stages gated by JobStatusBlocked rather than an in-memory queue.
+  leader/
+    elector.go                        # Elector interface + LocalElector (always-leader, dev/tests)
+    lease.go                          # LeaseElector via client-go leaderelection (coordination.k8s.io/v1 Lease, prod)
   k8s/
     client.go                         # Kubernetes client wrapper
     dispatcher.go                     # K8s Job creation (agent + DinD sidecar)
-    watcher.go                        # K8s Job completion watcher
+    watcher.go                        # K8s Job completion watcher (leader-only)
   hooks/
     hooks.go                          # Post-success hook runner interface
     push_remote.go                    # Push to GitHub remote (go-git)
     open_pr.go                        # Auto-open PR (stubbed)
     auth.go                           # Auth provider interface (stubbed)
   store/
-    backend.go                        # Backend interface (the seam)
+    backend.go                        # Backend interface (the seam): jobs, runners, logs, repos, k8s_jobs, runs, users, push_events; ClaimQueuedJob/UnblockStage queue ops; TouchRunnerHeartbeat; RecordPushEvent.
     aurora.go                         # Postgres/Aurora impl (deployed)
     bbolt.go                          # bbolt impl (build tag `localdev` only)
     factory.go                        # Open(Config{DSN, LocalDevPath})
     factory_localdev.go / _release.go # build-tag-gated bbolt selection
     migrations.go + migrations/       # golang-migrate SQL migrations
-    models.go                         # Data models (Job, RunRecord, RepoRecord, User, etc.)
+    models.go                         # Data models (Job with JobStatusBlocked for stage gating, RunRecord, RepoRecord, User, etc.)
   bus/
     bus.go                            # Bus interface (Publish, PublishDurable, Subscribe)
     subjects.go                       # logs.<jobID>, events.push, events.workflow.<kind>, git.replication.<repoID>
@@ -109,13 +111,15 @@ make clean          # rm -rf bin/
 git push (HTTP :3000 or SSH :2222)
   -> bare repo updated on PVC
   -> post-receive hook / SSH callback
+  -> store.RecordPushEvent dedupes on (repo, ref, new_sha); duplicates dropped
   -> read .github-at-home.yml from repo HEAD
   -> workflow parser (internal/workflow)
-  -> scheduler queues jobs (or sets pending_approval)
+  -> scheduler persists jobs to Aurora (stage 0 = queued, stage>0 = blocked); leader replica's dispatch loop picks up via ClaimQueuedJob
   -> K8s Job created per workflow job (agent + DinD sidecar)
   -> agent pod: GetJobAssignment -> clone repo -> execute steps -> report result -> exit
-  -> on all jobs success: run post-success hooks (push to remote, etc.)
-  -> web UI shows live logs via SSE, approval buttons for gated workflows
+  -> leader's K8s Job watcher fires OnJobComplete -> UnblockStage(N+1) -> next stage dispatched
+  -> on all jobs success: leader runs post-success hooks (push to remote, etc.)
+  -> web UI shows live logs via SSE (bus-backed; any replica), approval buttons for gated workflows
 ```
 
 ## Ports

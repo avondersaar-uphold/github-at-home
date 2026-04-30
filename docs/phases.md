@@ -14,8 +14,8 @@ Read `docs/architecture.md` first; this doc assumes those decisions.
 |---|---|---|
 | P1 — Store abstraction + Aurora | **code complete** | Aurora is the deployed backend; bbolt behind `-tags localdev`. Production exit-gate items (Aurora Multi-AZ live, PITR + restore drill) are infra and tracked outside this repo. |
 | P2 — NATS bus | **code complete** | `internal/bus` with NATS+JetStream prod impl and in-memory fake. SSE log fanout + workflow lifecycle events flow through the bus. NATS StatefulSet manifest in `deploy/nats.yaml`. JetStream backups + actual cluster bring-up are infra. |
-| P3 — Stateless replicas + leader election | **next** | Foundations (Aurora, NATS) in place. |
-| P4–P9 | not started | |
+| P3 — Stateless replicas + leader election | **code complete (manifest deferred)** | Pod-internal state moved into Aurora (queue, heartbeats, push-event dedupe). Leader election via `internal/leader` — Lease-based in K8s, always-leader locally. `cmd/github-at-home/main.go` gates `sched.Run` and `k8sClient.WatchJobs` behind the elector. **Manifest stays StatefulSet replicas=1 for now**: scaling out requires a shared `ReadWriteMany` repos volume (EFS), which is the same SPOF that P4–P5 already plan to dismantle by moving repos to S3-backed Spokes nodes. Doing EFS first then ripping it out for Spokes is throwaway work. |
+| P4–P9 | not started | P4 dismantles the repos PVC; replicas=3 happens naturally once the repos volume is no longer pod-local. |
 
 Update this table at the start of each phase and at exit-gate sign-off. The git log is the source of truth for what shipped; this table tells a fresh checkout where to pick up.
 
@@ -104,26 +104,54 @@ signal channel. Stand the bus up before either.
 ## Phase 3 — Stateless replicas + leader election
 
 **Why now.** With Aurora and NATS in place, the pod processes are finally
-stateless. Convert the StatefulSet to a Deployment, scale to 3, prove no
-state lives in pod memory.
+stateless. The goal of P3 is to make every pod-internal piece of state
+durable and to gate the singleton goroutines behind a Lease, so that
+scaling out is purely a manifest change later.
 
-**Work**
-- StatefulSet -> Deployment for the service binary.
-- Scale replicas to 3 minimum.
-- Leader election via K8s Lease for the scheduler dispatch loop and K8s Job
-  watcher. Everything else runs on every replica.
-- Idempotency: dedupe key `(repo, ref, new_sha)` on post-receive events so
-  client retries don't double-dispatch.
-- Sessions: cookie-signed (or PG-backed). Audit any in-memory state and move it.
-- Keep git repos on the existing PVC for now — they become the bottleneck for
-  this phase but Phase 4–5 fix it. Document this explicitly so nobody confuses
-  "stateless pods" with "HA git."
+**Work — what shipped**
+- Job queue moved into Aurora. `internal/scheduler/Queue` is gone;
+  `Backend.ClaimQueuedJob` (FOR UPDATE SKIP LOCKED) and `UnblockStage`
+  replace it. Stage>0 jobs are saved as `JobStatusBlocked` and flipped
+  to `queued` only when the prior stage succeeds.
+- Runner heartbeats persisted via `Backend.TouchRunnerHeartbeat`. `Register`
+  now writes RegisteredAt/LastHeartbeat/Online. Staleness is read-time
+  TTL against `last_heartbeat`, the same answer on every replica.
+- Post-receive idempotency via a `push_events` table keyed on
+  `(repo_name, ref, new_sha)`. The gitserver edge filters duplicates
+  before invoking the scheduler. Manual UI/CLI re-runs intentionally
+  bypass.
+- Leader election in `internal/leader`. `LocalElector` is always-leader
+  for Tier-0 dev/tests; `LeaseElector` wraps client-go leaderelection
+  against a `coordination.k8s.io/v1` Lease. RBAC updated.
+- `cmd/github-at-home/main.go` gates `sched.Run` and `k8sClient.WatchJobs`
+  (and the post-success hook trigger inside it) behind the elector's
+  OnLead callback. gRPC, web UI, git HTTP/SSH, and SSE log fanout
+  continue to run on every replica.
 
-**Exit gate**
+**Work — deferred, with reason**
+- StatefulSet → Deployment, replicas=3. Deferred until P4. Scaling out
+  requires a shared `ReadWriteMany` repos volume (EFS, since EBS is
+  RWO) or a redesign that doesn't put bare repos on a pod-local volume.
+  P4–P5 dismantle that volume entirely by moving repos to S3-backed
+  Spokes nodes, so adding EFS now would be infra we'd then rip out.
+  Code is already replica-safe; the manifest flip is one commit when
+  the repos volume is gone.
+- Sessions. No login flow exists yet (P6 introduces Okta). When sessions
+  are added, default to cookie-signed; revisit PG-backed if revocation
+  becomes a requirement.
+
+**Exit gate (current)**
+- All pod-internal state is in Aurora, NATS, or per-request scope.
+  Verified by the audit referenced in the P3 commits.
+- LocalElector covered by unit test; LeaseElector wraps client-go and
+  is exercised in deploy.
+- ClaimQueuedJob and RecordPushEvent multi-claimer races covered by
+  Aurora integration tests against a real Postgres.
+
+**Exit gate (deferred to P4)**
 - 3 replicas in prod, rolling deploys with zero failed requests.
 - Leader failover tested (kill leader pod, verify another takes over <30s).
 - gRPC, web, SSE all serve from any replica.
-- Git is the *known* remaining SPOF; phase 4–5 address it.
 
 ---
 
