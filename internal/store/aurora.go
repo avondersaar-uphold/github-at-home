@@ -246,6 +246,44 @@ func (a *AuroraBackend) ListJobs(filter func(*Job) bool) ([]*Job, error) {
 	return jobs, rows.Err()
 }
 
+// ClaimQueuedJob atomically picks the oldest queued job and flips it to
+// assigned. SKIP LOCKED lets a transiently-overlapping second claimer move on
+// to the next row instead of blocking or seeing the same job twice.
+func (a *AuroraBackend) ClaimQueuedJob() (*Job, error) {
+	ctx, cancel := defaultCtx()
+	defer cancel()
+
+	row := a.pool.QueryRow(ctx, `
+        UPDATE jobs SET status='assigned'
+        WHERE id = (
+            SELECT id FROM jobs
+            WHERE status='queued'
+            ORDER BY created_at
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
+        )
+        RETURNING `+jobColumns)
+	job, err := scanJob(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return job, err
+}
+
+// UnblockStage flips every blocked job at (run_id, stage_index) to queued so
+// the next ClaimQueuedJob picks them up. Idempotent — re-running on an already
+// unblocked stage is a no-op.
+func (a *AuroraBackend) UnblockStage(runID string, stageIndex int) error {
+	ctx, cancel := defaultCtx()
+	defer cancel()
+
+	_, err := a.pool.Exec(ctx, `
+        UPDATE jobs SET status='queued'
+        WHERE run_id=$1 AND stage_index=$2 AND status='blocked'
+    `, runID, stageIndex)
+	return err
+}
+
 func (a *AuroraBackend) UpdateJobStatus(id string, status JobStatus) error {
 	ctx, cancel := defaultCtx()
 	defer cancel()

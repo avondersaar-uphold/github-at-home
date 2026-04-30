@@ -6,6 +6,7 @@ type JobStatus string
 
 const (
 	JobStatusQueued          JobStatus = "queued"
+	JobStatusBlocked         JobStatus = "blocked"
 	JobStatusAssigned        JobStatus = "assigned"
 	JobStatusRunning         JobStatus = "running"
 	JobStatusSuccess         JobStatus = "success"

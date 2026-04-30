@@ -1,7 +1,10 @@
 package store
 
 import (
+	"context"
 	"os"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 )
@@ -99,6 +102,201 @@ func TestAuroraRepoRoundTrip(t *testing.T) {
 	}
 	if got.DefaultBranch != "main" || len(got.WorkflowFilter) != 1 {
 		t.Errorf("repo mismatch: %+v", got)
+	}
+}
+
+// queueTestJob is a minimal Job suitable for queue/claim tests. CreatedAt is
+// truncated to microseconds (Postgres TIMESTAMPTZ resolution) so equality
+// comparisons aren't broken by sub-microsecond timestamps the test sets.
+func queueTestJob(id, runID string, stage int, status JobStatus, createdAt time.Time) *Job {
+	return &Job{
+		ID:            id,
+		WorkflowName:  "ci",
+		WorkflowFile:  "ci.yml",
+		JobName:       "build",
+		TargetJobID:   "build",
+		Status:        status,
+		RepoPath:      "/data/repos/test.git",
+		GitRef:        "refs/heads/main",
+		GitSHA:        "abc1234",
+		EventName:     "push",
+		WorkflowYAML:  []byte("name: ci"),
+		EventJSON:     []byte("{}"),
+		DefaultBranch: "main",
+		CreatedAt:     createdAt.UTC().Truncate(time.Microsecond),
+		StageIndex:    stage,
+		RunID:         runID,
+	}
+}
+
+func deleteRunJobs(t *testing.T, a *AuroraBackend, runIDs ...string) {
+	t.Helper()
+	// t.Context() is canceled by the time t.Cleanup runs, so we use a fresh
+	// context with a small timeout. Without this the DELETEs silently fail
+	// and rows accumulate across test runs, eventually causing the
+	// concurrent claim test to see stale jobs.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, id := range runIDs {
+		if _, err := a.pool.Exec(ctx, `DELETE FROM jobs WHERE run_id=$1`, id); err != nil {
+			t.Logf("cleanup delete run %s: %v", id, err)
+		}
+	}
+}
+
+func TestAuroraClaimQueuedJob_oldestFirstAndSkipsBlocked(t *testing.T) {
+	a := newTestAurora(t)
+	runID := "claim-order-" + t.Name()
+	t.Cleanup(func() { deleteRunJobs(t, a, runID) })
+
+	// Three queued jobs with distinct CreatedAt + one blocked job that must
+	// never be returned. Insert out of CreatedAt order to prove the claim
+	// query orders, not the insert sequence.
+	now := time.Now().UTC()
+	jobs := []*Job{
+		queueTestJob("claim-2-"+t.Name(), runID, 0, JobStatusQueued, now.Add(-1*time.Minute)),
+		queueTestJob("claim-blocked-"+t.Name(), runID, 1, JobStatusBlocked, now.Add(-3*time.Minute)),
+		queueTestJob("claim-1-"+t.Name(), runID, 0, JobStatusQueued, now.Add(-2*time.Minute)),
+		queueTestJob("claim-3-"+t.Name(), runID, 0, JobStatusQueued, now),
+	}
+	for _, j := range jobs {
+		if err := a.SaveJob(j); err != nil {
+			t.Fatalf("SaveJob %s: %v", j.ID, err)
+		}
+	}
+
+	wantOrder := []string{
+		"claim-1-" + t.Name(),
+		"claim-2-" + t.Name(),
+		"claim-3-" + t.Name(),
+	}
+	for i, want := range wantOrder {
+		got, err := a.ClaimQueuedJob()
+		if err != nil {
+			t.Fatalf("claim %d: %v", i, err)
+		}
+		if got == nil {
+			t.Fatalf("claim %d: got nil, want %s", i, want)
+		}
+		if got.ID != want {
+			t.Errorf("claim %d: got %s, want %s", i, got.ID, want)
+		}
+		if got.Status != JobStatusAssigned {
+			t.Errorf("claim %d (%s): status=%s, want assigned", i, got.ID, got.Status)
+		}
+	}
+
+	// Nothing left to claim — blocked row must not be returned.
+	got, err := a.ClaimQueuedJob()
+	if err != nil {
+		t.Fatalf("final claim: %v", err)
+	}
+	if got != nil {
+		t.Errorf("expected nil after exhausting queue, got %s (status=%s)", got.ID, got.Status)
+	}
+}
+
+// TestAuroraClaimQueuedJob_concurrent is the load-bearing test for P3
+// multi-replica safety: SKIP LOCKED must prevent two concurrent claimers from
+// returning the same job, and every queued row must be claimed exactly once.
+func TestAuroraClaimQueuedJob_concurrent(t *testing.T) {
+	a := newTestAurora(t)
+	runID := "claim-concurrent-" + t.Name()
+	t.Cleanup(func() { deleteRunJobs(t, a, runID) })
+
+	const total = 50
+	const claimers = 8
+	now := time.Now().UTC()
+	for i := range total {
+		j := queueTestJob(
+			"concurrent-"+t.Name()+"-"+strconv.Itoa(i),
+			runID, 0, JobStatusQueued,
+			now.Add(time.Duration(i)*time.Microsecond),
+		)
+		if err := a.SaveJob(j); err != nil {
+			t.Fatalf("SaveJob %d: %v", i, err)
+		}
+	}
+
+	var (
+		mu      sync.Mutex
+		claimed = make(map[string]int)
+	)
+	var wg sync.WaitGroup
+	wg.Add(claimers)
+	for range claimers {
+		go func() {
+			defer wg.Done()
+			for {
+				got, err := a.ClaimQueuedJob()
+				if err != nil {
+					t.Errorf("claim error: %v", err)
+					return
+				}
+				if got == nil {
+					return
+				}
+				mu.Lock()
+				claimed[got.ID]++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	if len(claimed) != total {
+		t.Errorf("expected %d distinct jobs claimed, got %d", total, len(claimed))
+	}
+	for id, count := range claimed {
+		if count != 1 {
+			t.Errorf("job %s claimed %d times, expected exactly 1", id, count)
+		}
+	}
+}
+
+func TestAuroraUnblockStage_scopedToRunAndStage(t *testing.T) {
+	a := newTestAurora(t)
+	runA := "unblock-A-" + t.Name()
+	runB := "unblock-B-" + t.Name()
+	t.Cleanup(func() { deleteRunJobs(t, a, runA, runB) })
+
+	now := time.Now().UTC()
+	jobs := []*Job{
+		queueTestJob("ub-A-s0-"+t.Name(), runA, 0, JobStatusSuccess, now),
+		queueTestJob("ub-A-s1-"+t.Name(), runA, 1, JobStatusBlocked, now),
+		queueTestJob("ub-A-s2-"+t.Name(), runA, 2, JobStatusBlocked, now),
+		queueTestJob("ub-B-s1-"+t.Name(), runB, 1, JobStatusBlocked, now),
+	}
+	for _, j := range jobs {
+		if err := a.SaveJob(j); err != nil {
+			t.Fatalf("SaveJob %s: %v", j.ID, err)
+		}
+	}
+
+	if err := a.UnblockStage(runA, 1); err != nil {
+		t.Fatalf("UnblockStage: %v", err)
+	}
+
+	wantStatus := map[string]JobStatus{
+		"ub-A-s0-" + t.Name(): JobStatusSuccess, // untouched
+		"ub-A-s1-" + t.Name(): JobStatusQueued,  // flipped
+		"ub-A-s2-" + t.Name(): JobStatusBlocked, // wrong stage, untouched
+		"ub-B-s1-" + t.Name(): JobStatusBlocked, // wrong run, untouched
+	}
+	for id, want := range wantStatus {
+		got, err := a.GetJob(id)
+		if err != nil {
+			t.Fatalf("GetJob %s: %v", id, err)
+		}
+		if got.Status != want {
+			t.Errorf("%s: status=%s, want %s", id, got.Status, want)
+		}
+	}
+
+	// Idempotent: calling again on a stage with nothing blocked left is a
+	// no-op, no error.
+	if err := a.UnblockStage(runA, 1); err != nil {
+		t.Fatalf("UnblockStage (idempotent): %v", err)
 	}
 }
 

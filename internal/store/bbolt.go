@@ -98,6 +98,93 @@ func (s *Store) ListJobs(filter func(*Job) bool) ([]*Job, error) {
 	return jobs, err
 }
 
+// ClaimQueuedJob scans for the oldest queued job and flips it to assigned in
+// one bbolt Update transaction. localdev is single-process, so there's no
+// contention to worry about — the Aurora impl is the one that has to be
+// careful about concurrent claimers.
+func (s *Store) ClaimQueuedJob() (*Job, error) {
+	var claimed *Job
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket(bucketJobs)
+
+		var oldestKey []byte
+		var oldest *Job
+		if err := bucket.ForEach(func(k, v []byte) error {
+			var j Job
+			if err := json.Unmarshal(v, &j); err != nil {
+				return err
+			}
+			if j.Status != JobStatusQueued {
+				return nil
+			}
+			if oldest == nil || j.CreatedAt.Before(oldest.CreatedAt) {
+				kCopy := make([]byte, len(k))
+				copy(kCopy, k)
+				oldestKey = kCopy
+				oldest = &j
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if oldest == nil {
+			return nil
+		}
+
+		oldest.Status = JobStatusAssigned
+		data, err := json.Marshal(oldest)
+		if err != nil {
+			return err
+		}
+		if err := bucket.Put(oldestKey, data); err != nil {
+			return err
+		}
+		claimed = oldest
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return claimed, nil
+}
+
+// UnblockStage flips every blocked job at (run_id, stage_index) to queued.
+func (s *Store) UnblockStage(runID string, stageIndex int) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket(bucketJobs)
+		type pending struct {
+			key []byte
+			job *Job
+		}
+		var toFlip []pending
+		if err := bucket.ForEach(func(k, v []byte) error {
+			var j Job
+			if err := json.Unmarshal(v, &j); err != nil {
+				return err
+			}
+			if j.Status == JobStatusBlocked && j.RunID == runID && j.StageIndex == stageIndex {
+				kCopy := make([]byte, len(k))
+				copy(kCopy, k)
+				toFlip = append(toFlip, pending{key: kCopy, job: &j})
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		for _, p := range toFlip {
+			p.job.Status = JobStatusQueued
+			data, err := json.Marshal(p.job)
+			if err != nil {
+				return err
+			}
+			if err := bucket.Put(p.key, data); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func (s *Store) UpdateJobStatus(id string, status JobStatus) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
 		data := tx.Bucket(bucketJobs).Get([]byte(id))

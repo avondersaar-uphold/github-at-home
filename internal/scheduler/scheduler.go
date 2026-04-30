@@ -17,14 +17,20 @@ type Dispatcher interface {
 	Dispatch(job *store.Job) (string, error)
 }
 
-// Scheduler orchestrates the pipeline: plan -> queue -> dispatch.
+// Scheduler orchestrates the pipeline: plan -> persist -> dispatch.
+//
+// Jobs live in the store from the moment they are planned. Stage 0 jobs are
+// saved as queued; later stages are saved as blocked and flipped to queued
+// only when the prior stage completes successfully. Dispatch claims queued
+// jobs atomically via store.ClaimQueuedJob, so multiple replicas (and the
+// periodic Run loop overlapping with event-driven dispatch) cannot pick up
+// the same job twice.
 //
 // The bus is the producer side of the workflow event stream. Errors emitting
 // events are logged but never block dispatch; the durable JetStream stream
 // retains them for late consumers, but a transient bus failure cannot stop
 // CI from running.
 type Scheduler struct {
-	queue      *Queue
 	dispatcher Dispatcher
 	store      store.Backend
 	bus        bus.Bus
@@ -32,7 +38,6 @@ type Scheduler struct {
 
 func New(dispatcher Dispatcher, st store.Backend, b bus.Bus) *Scheduler {
 	return &Scheduler{
-		queue:      NewQueue(),
 		dispatcher: dispatcher,
 		store:      st,
 		bus:        b,
@@ -99,13 +104,22 @@ func (s *Scheduler) enqueuePlan(result *workflow.PlanResult, repoPath, eventName
 		for _, planned := range stage.Jobs {
 			workflowYAML := result.WorkflowYAML[planned.WorkflowFile]
 
+			// Stage 0 starts queued (eligible immediately). Later stages start
+			// blocked and are flipped to queued by UnblockStage when the prior
+			// stage finishes — that's the gate replacing the old in-memory
+			// per-stage queue.
+			initialStatus := store.JobStatusQueued
+			if stageIdx > 0 {
+				initialStatus = store.JobStatusBlocked
+			}
+
 			job := &store.Job{
 				ID:            uuid.New().String(),
 				WorkflowName:  planned.WorkflowFile,
 				WorkflowFile:  planned.WorkflowFile,
 				JobName:       planned.JobID,
 				TargetJobID:   planned.JobID,
-				Status:        store.JobStatusQueued,
+				Status:        initialStatus,
 				RepoPath:      repoPath,
 				GitRef:        cfg.GitRef,
 				GitSHA:        cfg.GitSHA,
@@ -124,13 +138,8 @@ func (s *Scheduler) enqueuePlan(result *workflow.PlanResult, repoPath, eventName
 				RunID:         runID,
 			}
 
-			// Check approval requirement
-			if approvalSet[planned.WorkflowFile] {
-				job.Status = store.JobStatusPendingApproval
-			}
-
-			// Check trigger mode
-			if !cfg.TriggerAuto {
+			// Approval / manual-trigger override the stage gate.
+			if approvalSet[planned.WorkflowFile] || !cfg.TriggerAuto {
 				job.Status = store.JobStatusPendingApproval
 			}
 
@@ -141,10 +150,6 @@ func (s *Scheduler) enqueuePlan(result *workflow.PlanResult, repoPath, eventName
 			}
 
 			jobIDs = append(jobIDs, job.ID)
-
-			if job.Status == store.JobStatusQueued {
-				s.queue.Enqueue(job)
-			}
 
 			if err := bus.PublishWorkflowEvent(context.Background(), s.bus, bus.WorkflowEvent{
 				Kind:         bus.WorkflowKindQueued,
@@ -196,25 +201,36 @@ func (s *Scheduler) enqueuePlan(result *workflow.PlanResult, repoPath, eventName
 		log.WithError(err).Warn("publish push event")
 	}
 
-	// Dispatch all stage-0 jobs immediately
-	s.dispatchStage(0)
+	// Dispatch any newly queued (stage-0) jobs.
+	s.dispatchPending()
 
 	return nil
 }
 
-func (s *Scheduler) dispatchStage(stageIndex int) {
-	jobs := s.queue.DequeueForStage(stageIndex)
-	for _, job := range jobs {
-		job.Status = store.JobStatusAssigned
-		_, err := s.dispatcher.Dispatch(job)
+// dispatchPending claims and dispatches every queued job that's ready right
+// now. Each iteration claims one job atomically (queued -> assigned). On
+// dispatch failure we flip the job back to queued; the next tick of Run() or
+// the next OnJobComplete will retry. Stops as soon as nothing is claimable
+// or a dispatch fails (typical cause: no available runner).
+func (s *Scheduler) dispatchPending() {
+	if s.store == nil {
+		return
+	}
+	for {
+		job, err := s.store.ClaimQueuedJob()
 		if err != nil {
-			log.WithError(err).WithField("job_id", job.ID).Warn("failed to dispatch job, requeueing")
-			job.Status = store.JobStatusQueued
-			s.queue.Enqueue(job)
-			continue
+			log.WithError(err).Warn("claim queued job")
+			return
 		}
-		if s.store != nil {
-			_ = s.store.SaveJob(job)
+		if job == nil {
+			return
+		}
+		if _, err := s.dispatcher.Dispatch(job); err != nil {
+			log.WithError(err).WithField("job_id", job.ID).Warn("failed to dispatch job, requeueing")
+			if rerr := s.store.UpdateJobStatus(job.ID, store.JobStatusQueued); rerr != nil {
+				log.WithError(rerr).WithField("job_id", job.ID).Warn("requeue after dispatch failure")
+			}
+			return
 		}
 		s.publishStarted(job)
 	}
@@ -260,8 +276,17 @@ func (s *Scheduler) OnJobComplete(jobID string, success bool) {
 	}
 
 	if success {
-		// Try to dispatch the next stage
-		s.dispatchStage(job.StageIndex + 1)
+		// Unblock the next stage of this run, then dispatch anything that's
+		// now eligible.
+		if job.RunID != "" {
+			if err := s.store.UnblockStage(job.RunID, job.StageIndex+1); err != nil {
+				log.WithError(err).WithFields(log.Fields{
+					"run_id": job.RunID,
+					"stage":  job.StageIndex + 1,
+				}).Warn("unblock next stage")
+			}
+		}
+		s.dispatchPending()
 
 		// Check if all jobs in the run are complete
 		s.checkRunCompletion(job.RunID)
@@ -331,8 +356,7 @@ func (s *Scheduler) ApproveJob(jobID string) error {
 		return err
 	}
 
-	s.queue.Enqueue(job)
-	s.dispatchStage(job.StageIndex)
+	s.dispatchPending()
 
 	log.WithField("job_id", jobID).Info("job approved")
 	return nil
@@ -368,6 +392,9 @@ func (s *Scheduler) RejectJob(jobID, reason string) error {
 }
 
 // Run starts a dispatch loop that periodically tries to dispatch queued jobs.
+// In Phase 3 this needs to run on the leader replica only — kicking off
+// dispatches from every replica is safe (ClaimQueuedJob is atomic) but wastes
+// work. The leader-election gate lives in cmd/github-at-home, not here.
 func (s *Scheduler) Run(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
@@ -377,27 +404,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			for {
-				job := s.queue.Peek()
-				if job == nil {
-					break
-				}
-				j := s.queue.Dequeue()
-				if j == nil {
-					break
-				}
-				j.Status = store.JobStatusAssigned
-				_, err := s.dispatcher.Dispatch(j)
-				if err != nil {
-					j.Status = store.JobStatusQueued
-					s.queue.Enqueue(j)
-					break // no available runner, stop trying
-				}
-				if s.store != nil {
-					_ = s.store.SaveJob(j)
-				}
-				s.publishStarted(j)
-			}
+			s.dispatchPending()
 		}
 	}
 }

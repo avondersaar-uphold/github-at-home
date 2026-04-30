@@ -21,6 +21,17 @@ type Backend interface {
 	ListJobs(filter func(*Job) bool) ([]*Job, error)
 	UpdateJobStatus(id string, status JobStatus) error
 
+	// ClaimQueuedJob atomically transitions the oldest job with status=queued
+	// to status=assigned and returns it. Returns (nil, nil) when nothing is
+	// ready. Multi-replica safe: in Aurora this is FOR UPDATE SKIP LOCKED so
+	// concurrent claimers never see the same job.
+	ClaimQueuedJob() (*Job, error)
+
+	// UnblockStage flips every job in the given run+stage from blocked to
+	// queued. Called when the previous stage completes successfully so the
+	// scheduler's next ClaimQueuedJob picks them up.
+	UnblockStage(runID string, stageIndex int) error
+
 	// Runners
 	SaveRunner(*RunnerInfo) error
 	GetRunner(id string) (*RunnerInfo, error)
