@@ -749,6 +749,27 @@ func (a *AuroraBackend) DeleteUser(name string) error {
 	return err
 }
 
+// ---------- Push events (idempotency) ----------
+
+// RecordPushEvent inserts (repo, ref, new_sha) and returns fresh=true if the
+// row was actually inserted. ON CONFLICT DO NOTHING + RowsAffected is the
+// atomic signal: a duplicate insert reports 0 rows affected without raising
+// a unique-violation, so callers don't need to inspect error codes.
+func (a *AuroraBackend) RecordPushEvent(repoName, ref, newSHA string) (bool, error) {
+	ctx, cancel := defaultCtx()
+	defer cancel()
+
+	tag, err := a.pool.Exec(ctx, `
+        INSERT INTO push_events (repo_name, ref, new_sha, recorded_at)
+        VALUES ($1, $2, $3, $4)
+        ON CONFLICT (repo_name, ref, new_sha) DO NOTHING
+    `, repoName, ref, newSHA, time.Now())
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // ---------- misc ----------
 
 func defaultCtx() (context.Context, context.CancelFunc) {

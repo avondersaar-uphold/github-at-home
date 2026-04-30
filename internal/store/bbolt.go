@@ -15,13 +15,14 @@ import (
 )
 
 var (
-	bucketJobs    = []byte("jobs")
-	bucketRunners = []byte("runners")
-	bucketLogs    = []byte("logs")
-	bucketRepos   = []byte("repos")
-	bucketK8sJobs = []byte("k8sjobs")
-	bucketRuns    = []byte("runs")
-	bucketUsers   = []byte("users")
+	bucketJobs       = []byte("jobs")
+	bucketRunners    = []byte("runners")
+	bucketLogs       = []byte("logs")
+	bucketRepos      = []byte("repos")
+	bucketK8sJobs    = []byte("k8sjobs")
+	bucketRuns       = []byte("runs")
+	bucketUsers      = []byte("users")
+	bucketPushEvents = []byte("pushevents")
 )
 
 type Store struct {
@@ -35,7 +36,7 @@ func New(path string) (*Store, error) {
 	}
 
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bucketJobs, bucketRunners, bucketLogs, bucketRepos, bucketK8sJobs, bucketRuns, bucketUsers} {
+		for _, b := range [][]byte{bucketJobs, bucketRunners, bucketLogs, bucketRepos, bucketK8sJobs, bucketRuns, bucketUsers, bucketPushEvents} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}
@@ -490,4 +491,36 @@ func (s *Store) DeleteUser(name string) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucketUsers).Delete([]byte(name))
 	})
+}
+
+// Push events (idempotency)
+
+// pushEventKey is the composite primary key for push events. Newlines are
+// not legal in git refs, so they're a safe separator.
+func pushEventKey(repoName, ref, newSHA string) []byte {
+	return []byte(repoName + "\n" + ref + "\n" + newSHA)
+}
+
+// RecordPushEvent inserts the (repo, ref, new_sha) tuple and reports whether
+// the row was newly created. localdev is single-process, so the bbolt
+// Update tx serializes any concurrent calls.
+func (s *Store) RecordPushEvent(repoName, ref, newSHA string) (bool, error) {
+	var fresh bool
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket(bucketPushEvents)
+		key := pushEventKey(repoName, ref, newSHA)
+		if bucket.Get(key) != nil {
+			return nil
+		}
+		ts, err := time.Now().MarshalBinary()
+		if err != nil {
+			return err
+		}
+		if err := bucket.Put(key, ts); err != nil {
+			return err
+		}
+		fresh = true
+		return nil
+	})
+	return fresh, err
 }

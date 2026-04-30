@@ -62,4 +62,12 @@ type Backend interface {
 	GetUser(name string) (*User, error)
 	ListUsers() ([]*User, error)
 	DeleteUser(name string) error
+
+	// RecordPushEvent records a (repo, ref, new_sha) tuple as having been
+	// observed. Returns fresh=true only on the first insert; subsequent calls
+	// for the same tuple return fresh=false with no error. The gitserver
+	// post-receive path uses this to drop duplicate pushes before they reach
+	// the scheduler, so a client retry or replica overlap cannot double-
+	// dispatch a run.
+	RecordPushEvent(repoName, ref, newSHA string) (fresh bool, err error)
 }

@@ -122,7 +122,12 @@ func (s *Server) handlePostReceive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Parse the post-receive data from the body
+	// Parse the post-receive data from the body, then drop any
+	// (repo, ref, new_sha) tuple we've already dispatched for. This is the
+	// edge dedupe — a client retry, replica overlap, or hook double-fire
+	// hits store.RecordPushEvent and is filtered before reaching the
+	// scheduler. Manual UI/CLI re-runs go through a different scheduler
+	// entry point and intentionally bypass this guard.
 	var pushes []PushInfo
 	scanner := bufio.NewScanner(r.Body)
 	for scanner.Scan() {
@@ -136,6 +141,27 @@ func (s *Server) handlePostReceive(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		push.RepoName = repoName
+
+		if s.store != nil {
+			fresh, err := s.store.RecordPushEvent(repoName, push.Ref, push.NewSHA)
+			if err != nil {
+				// Fail open: a dedupe-store outage shouldn't drop pushes on
+				// the floor, but we do log loudly so it's visible.
+				log.WithError(err).WithFields(log.Fields{
+					"repo": repoName,
+					"ref":  push.Ref,
+					"sha":  push.NewSHA,
+				}).Warn("record push event failed; dispatching anyway")
+			} else if !fresh {
+				log.WithFields(log.Fields{
+					"repo": repoName,
+					"ref":  push.Ref,
+					"sha":  push.NewSHA,
+				}).Info("duplicate push event, skipping dispatch")
+				continue
+			}
+		}
+
 		pushes = append(pushes, *push)
 	}
 

@@ -300,6 +300,94 @@ func TestAuroraUnblockStage_scopedToRunAndStage(t *testing.T) {
 	}
 }
 
+func deletePushEvents(t *testing.T, a *AuroraBackend, repoName string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := a.pool.Exec(ctx, `DELETE FROM push_events WHERE repo_name=$1`, repoName); err != nil {
+		t.Logf("cleanup delete push_events for %s: %v", repoName, err)
+	}
+}
+
+func TestAuroraRecordPushEvent_freshThenDuplicate(t *testing.T) {
+	a := newTestAurora(t)
+	repoName := "push-evt-" + t.Name()
+	t.Cleanup(func() { deletePushEvents(t, a, repoName) })
+
+	// First insert is fresh.
+	fresh, err := a.RecordPushEvent(repoName, "refs/heads/main", "deadbeef")
+	if err != nil {
+		t.Fatalf("first insert: %v", err)
+	}
+	if !fresh {
+		t.Errorf("first insert: expected fresh=true")
+	}
+
+	// Same tuple is a duplicate.
+	fresh, err = a.RecordPushEvent(repoName, "refs/heads/main", "deadbeef")
+	if err != nil {
+		t.Fatalf("duplicate insert: %v", err)
+	}
+	if fresh {
+		t.Errorf("duplicate insert: expected fresh=false")
+	}
+
+	// Different SHA on the same ref is a different push.
+	fresh, err = a.RecordPushEvent(repoName, "refs/heads/main", "cafef00d")
+	if err != nil {
+		t.Fatalf("different sha: %v", err)
+	}
+	if !fresh {
+		t.Errorf("different sha: expected fresh=true")
+	}
+
+	// Different ref is a different push.
+	fresh, err = a.RecordPushEvent(repoName, "refs/heads/feature", "deadbeef")
+	if err != nil {
+		t.Fatalf("different ref: %v", err)
+	}
+	if !fresh {
+		t.Errorf("different ref: expected fresh=true")
+	}
+}
+
+// TestAuroraRecordPushEvent_concurrent confirms exactly one of N concurrent
+// callers wins the insert race. This is the multi-replica safety property:
+// even if two pods receive the same event simultaneously, only one dispatches.
+func TestAuroraRecordPushEvent_concurrent(t *testing.T) {
+	a := newTestAurora(t)
+	repoName := "push-evt-concurrent-" + t.Name()
+	t.Cleanup(func() { deletePushEvents(t, a, repoName) })
+
+	const callers = 16
+	var (
+		wg         sync.WaitGroup
+		freshCount int
+		mu         sync.Mutex
+	)
+	wg.Add(callers)
+	for range callers {
+		go func() {
+			defer wg.Done()
+			fresh, err := a.RecordPushEvent(repoName, "refs/heads/main", "raceshazzam")
+			if err != nil {
+				t.Errorf("RecordPushEvent: %v", err)
+				return
+			}
+			if fresh {
+				mu.Lock()
+				freshCount++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	if freshCount != 1 {
+		t.Errorf("expected exactly 1 caller to see fresh=true, got %d", freshCount)
+	}
+}
+
 func TestAuroraLogAppendOrdered(t *testing.T) {
 	a := newTestAurora(t)
 	jobID := "test-log-job-" + t.Name()
