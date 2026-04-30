@@ -253,6 +253,30 @@ func (s *Store) ListRunners() ([]*RunnerInfo, error) {
 	return runners, err
 }
 
+// TouchRunnerHeartbeat updates LastHeartbeat to now() and Online=true. Loads
+// the existing record and rewrites — the bbolt path is single-process so the
+// extra round-trip versus a partial update is irrelevant.
+func (s *Store) TouchRunnerHeartbeat(runnerID string) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		bucket := tx.Bucket(bucketRunners)
+		data := bucket.Get([]byte(runnerID))
+		if data == nil {
+			return fmt.Errorf("runner not found: %s", runnerID)
+		}
+		var r RunnerInfo
+		if err := json.Unmarshal(data, &r); err != nil {
+			return err
+		}
+		r.LastHeartbeat = time.Now()
+		r.Online = true
+		updated, err := json.Marshal(&r)
+		if err != nil {
+			return err
+		}
+		return bucket.Put([]byte(runnerID), updated)
+	})
+}
+
 // Log operations
 
 func (s *Store) AppendLog(entry *LogEntry) error {

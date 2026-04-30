@@ -49,6 +49,7 @@ func (s *Server) SetScheduler(sched SchedulerInterface) {
 // --- RunnerService implementation ---
 
 func (s *Server) Register(_ context.Context, req *pb.RegisterRequest) (*pb.RegisterResponse, error) {
+	now := time.Now()
 	info := &store.RunnerInfo{
 		ID:            req.RunnerId,
 		Labels:        req.Labels,
@@ -56,6 +57,9 @@ func (s *Server) Register(_ context.Context, req *pb.RegisterRequest) (*pb.Regis
 		Hostname:      req.Hostname,
 		OS:            req.Os,
 		Arch:          req.Arch,
+		RegisteredAt:  now,
+		LastHeartbeat: now,
+		Online:        true,
 	}
 
 	if s.store != nil {
@@ -85,7 +89,11 @@ func (s *Server) Heartbeat(stream pb.RunnerService_HeartbeatServer) error {
 	log.WithField("runner_id", runnerID).Info("heartbeat stream opened")
 	defer log.WithField("runner_id", runnerID).Info("heartbeat stream closed")
 
-	// Keep reading heartbeats (no job dispatch over heartbeat in K8s mode)
+	// Keep reading heartbeats (no job dispatch over heartbeat in K8s mode).
+	// Each beat advances the runner's last_heartbeat in the store; staleness
+	// detection at read time uses now()-last_heartbeat against a TTL, which
+	// is the correct shape for a multi-replica world where any pod can host
+	// the heartbeat stream.
 	for {
 		msg, err = stream.Recv()
 		if err == io.EOF {
@@ -95,6 +103,11 @@ func (s *Server) Heartbeat(stream pb.RunnerService_HeartbeatServer) error {
 			return err
 		}
 		log.WithField("runner_id", msg.RunnerId).Debug("heartbeat received")
+		if s.store != nil {
+			if err := s.store.TouchRunnerHeartbeat(msg.RunnerId); err != nil {
+				log.WithError(err).WithField("runner_id", msg.RunnerId).Warn("touch heartbeat")
+			}
+		}
 	}
 }
 

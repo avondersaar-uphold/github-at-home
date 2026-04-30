@@ -423,6 +423,27 @@ func (a *AuroraBackend) ListRunners() ([]*RunnerInfo, error) {
 	return runners, rows.Err()
 }
 
+// TouchRunnerHeartbeat is the hot-path heartbeat write. We deliberately
+// avoid a full upsert: the heartbeat loop fires every few seconds per agent
+// and only the timestamp + online flag change. Returns a not-found error
+// when the runner row doesn't exist so callers can surface a registration
+// error to a misbehaving agent.
+func (a *AuroraBackend) TouchRunnerHeartbeat(runnerID string) error {
+	ctx, cancel := defaultCtx()
+	defer cancel()
+
+	tag, err := a.pool.Exec(ctx, `
+        UPDATE runners SET last_heartbeat=$2, online=TRUE WHERE id=$1
+    `, runnerID, time.Now())
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("runner not found: %s", runnerID)
+	}
+	return nil
+}
+
 func scanRunner(row scanner) (*RunnerInfo, error) {
 	var r RunnerInfo
 	var labels, active []byte

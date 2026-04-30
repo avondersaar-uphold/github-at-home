@@ -300,6 +300,71 @@ func TestAuroraUnblockStage_scopedToRunAndStage(t *testing.T) {
 	}
 }
 
+func deleteRunner(t *testing.T, a *AuroraBackend, runnerID string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := a.pool.Exec(ctx, `DELETE FROM runners WHERE id=$1`, runnerID); err != nil {
+		t.Logf("cleanup delete runner %s: %v", runnerID, err)
+	}
+}
+
+func TestAuroraTouchRunnerHeartbeat_advancesAndUpdatesOnline(t *testing.T) {
+	a := newTestAurora(t)
+	runnerID := "rnr-" + t.Name()
+	t.Cleanup(func() { deleteRunner(t, a, runnerID) })
+
+	// Seed an offline runner with a stale heartbeat. Truncate to microseconds
+	// so the comparison below isn't fooled by Postgres's TIMESTAMPTZ
+	// resolution.
+	stale := time.Now().UTC().Add(-1 * time.Hour).Truncate(time.Microsecond)
+	r := &RunnerInfo{
+		ID:            runnerID,
+		Labels:        []string{"linux"},
+		MaxConcurrent: 1,
+		Hostname:      "test-host",
+		OS:            "linux",
+		Arch:          "amd64",
+		RegisteredAt:  stale,
+		LastHeartbeat: stale,
+		Online:        false,
+	}
+	if err := a.SaveRunner(r); err != nil {
+		t.Fatalf("SaveRunner: %v", err)
+	}
+
+	// Touching should advance the heartbeat past the stale value and flip
+	// online to true.
+	before := time.Now().UTC()
+	if err := a.TouchRunnerHeartbeat(runnerID); err != nil {
+		t.Fatalf("TouchRunnerHeartbeat: %v", err)
+	}
+
+	got, err := a.GetRunner(runnerID)
+	if err != nil {
+		t.Fatalf("GetRunner: %v", err)
+	}
+	if !got.Online {
+		t.Errorf("expected Online=true after touch")
+	}
+	if !got.LastHeartbeat.After(stale) {
+		t.Errorf("expected LastHeartbeat advanced past stale; got %v, stale %v", got.LastHeartbeat, stale)
+	}
+	// Allow a tiny clock skew between the test process and Postgres, but
+	// the touch must land within a reasonable window of "now".
+	if got.LastHeartbeat.Before(before.Add(-1 * time.Second)) {
+		t.Errorf("LastHeartbeat too old: %v vs before=%v", got.LastHeartbeat, before)
+	}
+}
+
+func TestAuroraTouchRunnerHeartbeat_unknownRunner(t *testing.T) {
+	a := newTestAurora(t)
+	err := a.TouchRunnerHeartbeat("does-not-exist-" + t.Name())
+	if err == nil {
+		t.Errorf("expected not-found error for unknown runner; got nil")
+	}
+}
+
 func deletePushEvents(t *testing.T, a *AuroraBackend, repoName string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

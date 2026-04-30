@@ -37,6 +37,12 @@ type Backend interface {
 	GetRunner(id string) (*RunnerInfo, error)
 	ListRunners() ([]*RunnerInfo, error)
 
+	// TouchRunnerHeartbeat advances last_heartbeat to now() and marks the
+	// runner online. Lightweight one-statement update — used on the hot
+	// heartbeat path where a full SaveRunner upsert would be wasteful.
+	// Returns a not-found error if the runner has not been registered yet.
+	TouchRunnerHeartbeat(runnerID string) error
+
 	// Logs
 	AppendLog(*LogEntry) error
 	GetJobLogs(jobID string) ([]*LogEntry, error)
