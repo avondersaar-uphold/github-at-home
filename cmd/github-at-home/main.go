@@ -19,6 +19,7 @@ import (
 	"github.com/nektos/github-at-home/internal/gitserver"
 	"github.com/nektos/github-at-home/internal/hooks"
 	"github.com/nektos/github-at-home/internal/k8s"
+	"github.com/nektos/github-at-home/internal/leader"
 	"github.com/nektos/github-at-home/internal/scheduler"
 	"github.com/nektos/github-at-home/internal/server"
 	"github.com/nektos/github-at-home/internal/store"
@@ -124,20 +125,43 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Start scheduler dispatch loop
-	go sched.Run(ctx)
-
-	// Start K8s job watcher if available
-	if k8sClient != nil {
-		go k8sClient.WatchJobs(ctx, func(jobID string, succeeded bool) {
-			sched.OnJobComplete(jobID, succeeded)
-
-			// Check for post-success hooks
-			if succeeded {
-				runPostSuccessHooksIfReady(ctx, st, sched, cfg, jobID)
-			}
-		})
+	// Pick a leader-election impl. Without K8s we run as a single-replica
+	// always-leader; with K8s we contend for a Lease. The gRPC, web, git
+	// HTTP/SSH, and SSE log fanout below all run on every replica — only
+	// the dispatch loop and the K8s Job watcher must be singleton.
+	elector, err := buildElector(k8sClient, cfg)
+	if err != nil {
+		log.WithError(err).Fatal("build elector")
 	}
+
+	go func() {
+		if err := elector.Run(ctx, func(leadCtx context.Context) {
+			log.Info("running leader-only goroutines")
+			defer log.Info("leader-only goroutines stopped")
+
+			// Scheduler dispatch loop. Safe to also run on non-leaders
+			// (ClaimQueuedJob is atomic) but pointless — gating it saves
+			// duplicate Postgres traffic.
+			go sched.Run(leadCtx)
+
+			// K8s job completion watcher. Must be singleton: each
+			// Succeeded/Failed event flows into sched.OnJobComplete and
+			// runPostSuccessHooksIfReady, both of which would otherwise
+			// fire once per replica.
+			if k8sClient != nil {
+				k8sClient.WatchJobs(leadCtx, func(jobID string, succeeded bool) {
+					sched.OnJobComplete(jobID, succeeded)
+					if succeeded {
+						runPostSuccessHooksIfReady(leadCtx, st, sched, cfg, jobID)
+					}
+				})
+			} else {
+				<-leadCtx.Done()
+			}
+		}); err != nil && ctx.Err() == nil {
+			log.WithError(err).Error("elector exited with error")
+		}
+	}()
 
 	// Start git HTTP server
 	go func() {
@@ -170,6 +194,20 @@ func main() {
 	sshSrv.Close()
 
 	log.Info("github-at-home stopped")
+}
+
+// buildElector returns a LeaseElector when running in K8s and a LocalElector
+// otherwise. Local-dev (no K8s client) must keep working without RBAC for
+// coordination.k8s.io leases.
+func buildElector(k8sClient *k8s.Client, cfg *config.Config) (leader.Elector, error) {
+	if k8sClient == nil {
+		log.Info("no K8s client; using local always-leader elector")
+		return leader.NewLocal(), nil
+	}
+	return leader.NewLease(leader.LeaseConfig{
+		Clientset: k8sClient.Clientset(),
+		Namespace: cfg.K8s.Namespace,
+	})
 }
 
 // logDispatcher is a fallback dispatcher that just logs jobs when K8s is not available.
